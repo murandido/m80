@@ -263,6 +263,10 @@ func toSaleResponse(row saleRow) schemas.SaleResponse {
 
 // errAgencyOutOfScope is an agency_id the caller asked for but may not see. It answers like
 // an agency that does not exist.
+// errRefundAboveReceived is a refund typed on a cancelled sale that is more than the sale
+// ever received: the fee would have to be negative.
+var errRefundAboveReceived = errors.New("refund above what the sale received")
+
 var errAgencyOutOfScope = errors.New("agency outside the caller's scope")
 
 // resolveAgencyFilter reads the agency_id query param, falling back to the caller's default
@@ -960,6 +964,12 @@ func (h *SaleHandler) UpdateSale(w http.ResponseWriter, r *http.Request) {
 	// computed price, so a later correction to the points or the rate moves the total with
 	// it. Typing the computed price back clears the difference.
 	priceChanged := false
+	// A cancelled sale owes only the fee. The operator received the whole price but does
+	// not always hand all of it back, so the amount typed on a cancelled line is what goes
+	// back to the client, and the fee kept is whatever the sale received beyond it. Worked
+	// out inside the transaction below, after the sale is locked, so a payment landing
+	// meanwhile cannot make the figure stale.
+	var refundOfCancelled *int
 	if req.AmountCents != nil {
 		amount, err := saleAmountOf(h.DB, sale.ID)
 		if err != nil {
@@ -967,15 +977,15 @@ func (h *SaleHandler) UpdateSale(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if amount.Cancelled {
-			utils.SendError(w, r, http.StatusUnprocessableEntity, "O valor de uma venda cancelada é a multa de cancelamento")
-			return
+			refundOfCancelled = req.AmountCents
+		} else {
+			computed := amount.Cents - amount.PriceAdjustmentCents
+			updates["price_adjustment_cents"] = *req.AmountCents - computed
 		}
-		computed := amount.Cents - amount.PriceAdjustmentCents
-		updates["price_adjustment_cents"] = *req.AmountCents - computed
 		priceChanged = true
 	}
 
-	if len(updates) == 0 && req.Paid == nil {
+	if len(updates) == 0 && req.Paid == nil && refundOfCancelled == nil {
 		utils.SendError(w, r, http.StatusBadRequest, "No fields to update")
 		return
 	}
@@ -1066,6 +1076,20 @@ func (h *SaleHandler) UpdateSale(w http.ResponseWriter, r *http.Request) {
 				return err
 			}
 		}
+		if refundOfCancelled != nil {
+			var row saleRow
+			if err := saleListQuery(tx).Where("sales.id = ?", sale.ID).Scan(&row).Error; err != nil {
+				return err
+			}
+			received := receivedCentsOf(row)
+			if *refundOfCancelled > received {
+				return errRefundAboveReceived
+			}
+			if err := tx.Model(&data.Issuance{}).Where("id = ?", sale.IssuanceID).
+				Update("cancellation_fee", received-*refundOfCancelled).Error; err != nil {
+				return err
+			}
+		}
 		for _, clientID := range clientsToRebalance {
 			changed, err := rebalanceClient(tx, clientID)
 			if err != nil {
@@ -1103,6 +1127,10 @@ func (h *SaleHandler) UpdateSale(w http.ResponseWriter, r *http.Request) {
 		rebalancedSaleIDs = append(rebalancedSaleIDs, changed...)
 		return err
 	})
+	if errors.Is(err, errRefundAboveReceived) {
+		utils.SendError(w, r, http.StatusUnprocessableEntity, "Não dá para devolver mais do que a venda recebeu")
+		return
+	}
 	if err != nil {
 		utils.SendError(w, r, http.StatusInternalServerError, "Failed to update sale: "+err.Error())
 		return
