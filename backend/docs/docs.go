@@ -12455,8 +12455,129 @@ const docTemplate = `{
                             "$ref": "#/definitions/schemas.ErrorResponse"
                         }
                     },
+                    "409": {
+                        "description": "O crédito já foi devolvido ao cliente",
+                        "schema": {
+                            "$ref": "#/definitions/schemas.ErrorResponse"
+                        }
+                    },
                     "500": {
                         "description": "Erro ao desfazer o pagamento",
+                        "schema": {
+                            "$ref": "#/definitions/schemas.ErrorResponse"
+                        }
+                    }
+                }
+            }
+        },
+        "/sales/client-refunds": {
+            "post": {
+                "security": [
+                    {
+                        "BearerAuth": []
+                    }
+                ],
+                "description": "Registra dinheiro devolvido ao cliente e tira o valor do crédito dele. Não pode passar do crédito disponível. Não mexe no saldo de nenhuma venda. Pode ser desfeita por DELETE /sales/client-refunds/{id}.",
+                "consumes": [
+                    "application/json"
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "Vendas"
+                ],
+                "summary": "Registrar uma devolução ao cliente",
+                "parameters": [
+                    {
+                        "description": "Devolução",
+                        "name": "payload",
+                        "in": "body",
+                        "required": true,
+                        "schema": {
+                            "$ref": "#/definitions/schemas.CreateClientRefundRequest"
+                        }
+                    }
+                ],
+                "responses": {
+                    "201": {
+                        "description": "Created",
+                        "schema": {
+                            "$ref": "#/definitions/schemas.ClientRefundSingleResponse"
+                        }
+                    },
+                    "400": {
+                        "description": "Payload inválido",
+                        "schema": {
+                            "$ref": "#/definitions/schemas.ErrorResponse"
+                        }
+                    },
+                    "401": {
+                        "description": "Não autenticado",
+                        "schema": {
+                            "$ref": "#/definitions/schemas.ErrorResponse"
+                        }
+                    },
+                    "422": {
+                        "description": "Cliente não encontrado, venda de outro cliente ou valor acima do crédito",
+                        "schema": {
+                            "$ref": "#/definitions/schemas.ErrorResponse"
+                        }
+                    },
+                    "500": {
+                        "description": "Erro ao registrar a devolução",
+                        "schema": {
+                            "$ref": "#/definitions/schemas.ErrorResponse"
+                        }
+                    }
+                }
+            }
+        },
+        "/sales/client-refunds/{refundID}": {
+            "delete": {
+                "security": [
+                    {
+                        "BearerAuth": []
+                    }
+                ],
+                "description": "Marca a devolução como desfeita (ela continua no histórico) e o valor volta ao crédito do cliente.",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "Vendas"
+                ],
+                "summary": "Desfazer uma devolução ao cliente",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "UUID da devolução",
+                        "name": "refundID",
+                        "in": "path",
+                        "required": true
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/schemas.ClientRefundUndoSingleResponse"
+                        }
+                    },
+                    "401": {
+                        "description": "Não autenticado",
+                        "schema": {
+                            "$ref": "#/definitions/schemas.ErrorResponse"
+                        }
+                    },
+                    "404": {
+                        "description": "Devolução não encontrada ou já desfeita",
+                        "schema": {
+                            "$ref": "#/definitions/schemas.ErrorResponse"
+                        }
+                    },
+                    "500": {
+                        "description": "Erro ao desfazer a devolução",
                         "schema": {
                             "$ref": "#/definitions/schemas.ErrorResponse"
                         }
@@ -15671,6 +15792,13 @@ const docTemplate = `{
                     "items": {
                         "$ref": "#/definitions/schemas.ClientPaymentHistoryItem"
                     }
+                },
+                "refunds": {
+                    "description": "Refunds is the money handed back out of that credit, listed beside the payments.",
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/schemas.ClientRefundHistoryItem"
+                    }
                 }
             }
         },
@@ -15763,6 +15891,100 @@ const docTemplate = `{
                 "success": {
                     "type": "boolean",
                     "example": true
+                }
+            }
+        },
+        "schemas.ClientRefundHistoryItem": {
+            "type": "object",
+            "properties": {
+                "amount_cents": {
+                    "type": "integer",
+                    "example": 80000
+                },
+                "client_id": {
+                    "type": "string"
+                },
+                "client_name": {
+                    "type": "string"
+                },
+                "created_at": {
+                    "type": "string"
+                },
+                "created_by_name": {
+                    "type": "string"
+                },
+                "deleted_at": {
+                    "type": "string"
+                },
+                "deleted_by_name": {
+                    "type": "string"
+                },
+                "id": {
+                    "type": "string"
+                },
+                "note": {
+                    "type": "string"
+                },
+                "paid_on": {
+                    "type": "string",
+                    "example": "2026-12-01"
+                },
+                "program_locator": {
+                    "type": "string"
+                },
+                "sale_id": {
+                    "description": "SaleID and ProgramLocator name the cancelled line it came from, when it came from one.",
+                    "type": "string"
+                }
+            }
+        },
+        "schemas.ClientRefundResponse": {
+            "type": "object",
+            "properties": {
+                "client_refund_id": {
+                    "type": "string"
+                },
+                "credit_cents": {
+                    "description": "CreditCents is the client's credit after the refund.",
+                    "type": "integer",
+                    "example": 30000
+                }
+            }
+        },
+        "schemas.ClientRefundSingleResponse": {
+            "type": "object",
+            "properties": {
+                "data": {
+                    "$ref": "#/definitions/schemas.ClientRefundResponse"
+                },
+                "message": {
+                    "type": "string"
+                },
+                "success": {
+                    "type": "boolean"
+                }
+            }
+        },
+        "schemas.ClientRefundUndoResponse": {
+            "type": "object",
+            "properties": {
+                "credit_cents": {
+                    "type": "integer",
+                    "example": 110000
+                }
+            }
+        },
+        "schemas.ClientRefundUndoSingleResponse": {
+            "type": "object",
+            "properties": {
+                "data": {
+                    "$ref": "#/definitions/schemas.ClientRefundUndoResponse"
+                },
+                "message": {
+                    "type": "string"
+                },
+                "success": {
+                    "type": "boolean"
                 }
             }
         },
@@ -16020,6 +16242,36 @@ const docTemplate = `{
                     "description": "PaidOn (YYYY-MM-DD) is the day the money moved.",
                     "type": "string",
                     "example": "2026-09-14"
+                }
+            }
+        },
+        "schemas.CreateClientRefundRequest": {
+            "type": "object",
+            "required": [
+                "amount_cents",
+                "client_id",
+                "paid_on"
+            ],
+            "properties": {
+                "amount_cents": {
+                    "description": "AmountCents is in centavos, positive, and cannot be more than the client's credit.",
+                    "type": "integer",
+                    "example": 80000
+                },
+                "client_id": {
+                    "type": "string"
+                },
+                "note": {
+                    "type": "string"
+                },
+                "paid_on": {
+                    "description": "PaidOn (YYYY-MM-DD) is the day the money went back.",
+                    "type": "string",
+                    "example": "2026-12-01"
+                },
+                "sale_id": {
+                    "description": "SaleID is the cancelled line the money came from, when it came from one. Only\ninformational: it makes the line read \"devolvido\" and moves no balance.",
+                    "type": "string"
                 }
             }
         },
@@ -19416,6 +19668,14 @@ const docTemplate = `{
                 },
                 "program_locator": {
                     "type": "string"
+                },
+                "received_cents": {
+                    "description": "ReceivedCents is the money that reached the sale. On a cancelled sale it also holds\nwhat the sale had when it was cancelled, which the replay of the client's lump sums\ntakes off PaidCents. What goes back to the client is ReceivedCents less the fee.",
+                    "type": "integer"
+                },
+                "refunded_cents": {
+                    "description": "RefundedCents is what was handed back to the client from this cancelled line\n(client_refunds pointing at it, undone ones left out). Zero on a live sale.",
+                    "type": "integer"
                 },
                 "taxes": {
                     "type": "integer"

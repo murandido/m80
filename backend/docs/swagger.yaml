@@ -1399,6 +1399,12 @@ definitions:
         items:
           $ref: '#/definitions/schemas.ClientPaymentHistoryItem'
         type: array
+      refunds:
+        description: Refunds is the money handed back out of that credit, listed beside
+          the payments.
+        items:
+          $ref: '#/definitions/schemas.ClientRefundHistoryItem'
+        type: array
     type: object
   schemas.ClientPaymentHistorySingleResponse:
     properties:
@@ -1465,6 +1471,70 @@ definitions:
         type: string
       success:
         example: true
+        type: boolean
+    type: object
+  schemas.ClientRefundHistoryItem:
+    properties:
+      amount_cents:
+        example: 80000
+        type: integer
+      client_id:
+        type: string
+      client_name:
+        type: string
+      created_at:
+        type: string
+      created_by_name:
+        type: string
+      deleted_at:
+        type: string
+      deleted_by_name:
+        type: string
+      id:
+        type: string
+      note:
+        type: string
+      paid_on:
+        example: "2026-12-01"
+        type: string
+      program_locator:
+        type: string
+      sale_id:
+        description: SaleID and ProgramLocator name the cancelled line it came from,
+          when it came from one.
+        type: string
+    type: object
+  schemas.ClientRefundResponse:
+    properties:
+      client_refund_id:
+        type: string
+      credit_cents:
+        description: CreditCents is the client's credit after the refund.
+        example: 30000
+        type: integer
+    type: object
+  schemas.ClientRefundSingleResponse:
+    properties:
+      data:
+        $ref: '#/definitions/schemas.ClientRefundResponse'
+      message:
+        type: string
+      success:
+        type: boolean
+    type: object
+  schemas.ClientRefundUndoResponse:
+    properties:
+      credit_cents:
+        example: 110000
+        type: integer
+    type: object
+  schemas.ClientRefundUndoSingleResponse:
+    properties:
+      data:
+        $ref: '#/definitions/schemas.ClientRefundUndoResponse'
+      message:
+        type: string
+      success:
         type: boolean
     type: object
   schemas.ClientResponse:
@@ -1666,6 +1736,31 @@ definitions:
       paid_on:
         description: PaidOn (YYYY-MM-DD) is the day the money moved.
         example: "2026-09-14"
+        type: string
+    required:
+    - amount_cents
+    - client_id
+    - paid_on
+    type: object
+  schemas.CreateClientRefundRequest:
+    properties:
+      amount_cents:
+        description: AmountCents is in centavos, positive, and cannot be more than
+          the client's credit.
+        example: 80000
+        type: integer
+      client_id:
+        type: string
+      note:
+        type: string
+      paid_on:
+        description: PaidOn (YYYY-MM-DD) is the day the money went back.
+        example: "2026-12-01"
+        type: string
+      sale_id:
+        description: |-
+          SaleID is the cancelled line the money came from, when it came from one. Only
+          informational: it makes the line read "devolvido" and moves no balance.
         type: string
     required:
     - amount_cents
@@ -4156,6 +4251,17 @@ definitions:
         type: integer
       program_locator:
         type: string
+      received_cents:
+        description: |-
+          ReceivedCents is the money that reached the sale. On a cancelled sale it also holds
+          what the sale had when it was cancelled, which the replay of the client's lump sums
+          takes off PaidCents. What goes back to the client is ReceivedCents less the fee.
+        type: integer
+      refunded_cents:
+        description: |-
+          RefundedCents is what was handed back to the client from this cancelled line
+          (client_refunds pointing at it, undone ones left out). Zero on a live sale.
+        type: integer
       taxes:
         type: integer
       value_of_the_thousand:
@@ -14002,6 +14108,10 @@ paths:
           description: Pagamento não encontrado ou já desfeito
           schema:
             $ref: '#/definitions/schemas.ErrorResponse'
+        "409":
+          description: O crédito já foi devolvido ao cliente
+          schema:
+            $ref: '#/definitions/schemas.ErrorResponse'
         "500":
           description: Erro ao desfazer o pagamento
           schema:
@@ -14009,6 +14119,83 @@ paths:
       security:
       - BearerAuth: []
       summary: Desfazer um pagamento do cliente
+      tags:
+      - Vendas
+  /sales/client-refunds:
+    post:
+      consumes:
+      - application/json
+      description: Registra dinheiro devolvido ao cliente e tira o valor do crédito
+        dele. Não pode passar do crédito disponível. Não mexe no saldo de nenhuma
+        venda. Pode ser desfeita por DELETE /sales/client-refunds/{id}.
+      parameters:
+      - description: Devolução
+        in: body
+        name: payload
+        required: true
+        schema:
+          $ref: '#/definitions/schemas.CreateClientRefundRequest'
+      produces:
+      - application/json
+      responses:
+        "201":
+          description: Created
+          schema:
+            $ref: '#/definitions/schemas.ClientRefundSingleResponse'
+        "400":
+          description: Payload inválido
+          schema:
+            $ref: '#/definitions/schemas.ErrorResponse'
+        "401":
+          description: Não autenticado
+          schema:
+            $ref: '#/definitions/schemas.ErrorResponse'
+        "422":
+          description: Cliente não encontrado, venda de outro cliente ou valor acima
+            do crédito
+          schema:
+            $ref: '#/definitions/schemas.ErrorResponse'
+        "500":
+          description: Erro ao registrar a devolução
+          schema:
+            $ref: '#/definitions/schemas.ErrorResponse'
+      security:
+      - BearerAuth: []
+      summary: Registrar uma devolução ao cliente
+      tags:
+      - Vendas
+  /sales/client-refunds/{refundID}:
+    delete:
+      description: Marca a devolução como desfeita (ela continua no histórico) e o
+        valor volta ao crédito do cliente.
+      parameters:
+      - description: UUID da devolução
+        in: path
+        name: refundID
+        required: true
+        type: string
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/schemas.ClientRefundUndoSingleResponse'
+        "401":
+          description: Não autenticado
+          schema:
+            $ref: '#/definitions/schemas.ErrorResponse'
+        "404":
+          description: Devolução não encontrada ou já desfeita
+          schema:
+            $ref: '#/definitions/schemas.ErrorResponse'
+        "500":
+          description: Erro ao desfazer a devolução
+          schema:
+            $ref: '#/definitions/schemas.ErrorResponse'
+      security:
+      - BearerAuth: []
+      summary: Desfazer uma devolução ao cliente
       tags:
       - Vendas
   /sales/clients/report:
