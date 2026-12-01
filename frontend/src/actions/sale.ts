@@ -147,3 +147,60 @@ export async function undoClientPaymentAction(clientPaymentId: string) {
     return { error: "Erro de conexão com o servidor." }
   }
 }
+
+// One payment recorded on a single sale (the client-wide lump sum has its own action).
+// Used to count a cancelled sale as paid when the money did arrive but was never written
+// down: the sale then holds what it received, and the replay turns the part above the fee
+// into the client's credit.
+export async function createSalePaymentAction(
+  saleId: string,
+  data: { amount_cents: number; paid_on: string; note?: string },
+) {
+  const cookieStore = await cookies()
+  const token = cookieStore.get("auth_token")?.value
+
+  try {
+    const res = await fetch(`${env.BACKEND_URL}/api/v1/sales/${saleId}/payments`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${token}`,
+      },
+      body: JSON.stringify(data),
+    })
+
+    if (!res.ok) {
+      return { error: await readActionError(res, "Erro ao registrar o pagamento.") }
+    }
+
+    const body = (await readBackendJson(res)) as { data?: { id?: string } } | null
+    const paymentId = body?.data?.id
+    if (!paymentId) {
+      return { error: "Erro ao registrar o pagamento." }
+    }
+
+    return { success: true as const, paymentId }
+  } catch {
+    return { error: "Erro de conexão com o servidor." }
+  }
+}
+
+export async function deleteSalePaymentAction(saleId: string, paymentId: string) {
+  const cookieStore = await cookies()
+  const token = cookieStore.get("auth_token")?.value
+
+  try {
+    const res = await fetch(
+      `${env.BACKEND_URL}/api/v1/sales/${saleId}/payments/${paymentId}`,
+      { method: "DELETE", headers: { Authorization: `Bearer ${token}` } },
+    )
+
+    if (!res.ok) {
+      return { error: await readActionError(res, "Erro ao desfazer o pagamento.") }
+    }
+
+    return { success: true as const }
+  } catch {
+    return { error: "Erro de conexão com o servidor." }
+  }
+}

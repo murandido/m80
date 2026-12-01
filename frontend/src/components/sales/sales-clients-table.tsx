@@ -24,7 +24,12 @@ import {
   ClientColumnFilter,
   StatusColumnFilter,
 } from "@/components/sales/sales-column-filters"
-import { undoClientPaymentAction, updateSaleAction } from "@/actions/sale"
+import {
+  createSalePaymentAction,
+  deleteSalePaymentAction,
+  undoClientPaymentAction,
+  updateSaleAction,
+} from "@/actions/sale"
 import { SALES_PAGE_SIZE, useSalesWindow } from "@/components/sales/use-sales-window"
 import { createClientAction } from "@/actions/client"
 import {
@@ -33,6 +38,7 @@ import {
   singleClientId,
 } from "@/app/dashboard/sales/period-params"
 import { formatCurrencyBRL, parseCurrencyBRLInput } from "@/lib/currency"
+import { todayYmd } from "@/lib/date-range"
 import { cn } from "@/lib/utils"
 import type { Agency } from "@/schemas/agency"
 import type { Client } from "@/schemas/client"
@@ -503,6 +509,32 @@ export function SalesClientsTable({
     )
   }
 
+  // A cancelled sale that nothing was recorded on, but whose money did arrive: writes the
+  // payment of the full price, so the part above the fee becomes the client's credit.
+  function handleCountAsPaid(sale: Sale) {
+    markSaving(sale.id, true)
+    startTransition(async () => {
+      const result = await createSalePaymentAction(sale.id, {
+        amount_cents: sale.amount_cents - sale.received_cents,
+        paid_on: todayYmd(),
+        note: "Considerada paga após o cancelamento",
+      })
+      markSaving(sale.id, false)
+      if ("error" in result) {
+        toast.error(result.error)
+        return
+      }
+      pushUndo(async () => {
+        const undone = await deleteSalePaymentAction(sale.id, result.paymentId)
+        if ("error" in undone) toast.error(undone.error)
+        list.refresh()
+        router.refresh()
+      })
+      list.refresh()
+      router.refresh()
+    })
+  }
+
   // On a cancelled line the amount is what goes back to the client, and the fee kept is
   // whatever the sale received beyond it. The server works the fee out the same way; the
   // patch only keeps the row honest until its answer arrives.
@@ -780,6 +812,7 @@ export function SalesClientsTable({
                 cancelled={isCancelled}
                 disabled={isSaving}
                 onCommit={(cents) => handleAmount(sale, cents)}
+                onCountAsPaid={() => handleCountAsPaid(sale)}
                 onDraftingChange={(drafting) =>
                   setDraftingSaleId(drafting ? sale.id : null)
                 }
@@ -906,12 +939,15 @@ function AmountCell({
   cancelled,
   disabled,
   onCommit,
+  onCountAsPaid,
   onDraftingChange,
 }: {
   sale: Sale
   cancelled: boolean
   disabled: boolean
   onCommit: (amountCents: number) => void
+  // Only offered on a cancelled sale with nothing received.
+  onCountAsPaid: () => void
   // Told when typing starts and ends, so the list keeps this row mounted meanwhile.
   onDraftingChange: (drafting: boolean) => void
 }) {
@@ -1019,6 +1055,25 @@ function AmountCell({
       >
         {formatCurrencyBRL(shown)}
       </button>
+      )}
+      {cancelled && sale.received_cents === 0 && (
+        <span className="flex flex-col items-end gap-0.5 @4xl:items-center">
+          <span
+            className="rounded-full bg-amber-100 px-1.5 py-0.5 text-[10px] font-semibold tracking-wide text-amber-900 uppercase"
+            title="Nenhum pagamento registrado nesta emissão"
+          >
+            não paga
+          </span>
+          <button
+            type="button"
+            disabled={disabled}
+            onClick={onCountAsPaid}
+            title="Se o cliente já tinha pago e não constava, registra o valor total como pago: o valor volta como crédito, menos a multa"
+            className="text-[11px] text-sky-700 underline-offset-2 hover:underline disabled:opacity-50"
+          >
+            Já estava paga? Considerar paga
+          </button>
+        </span>
       )}
       {adjusted && (
         <span
