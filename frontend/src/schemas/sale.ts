@@ -20,6 +20,9 @@ export const saleSchema = z.object({
   // What the client has actually handed over: the sum of the sale's payments. Can exceed
   // amount_cents (overpaid) or go negative (more was given back than came in).
   paid_cents: z.number().default(0),
+  // Money that reached the sale: paid_cents plus what a cancelled sale's replay already
+  // moved to the client's credit. A cancelled sale gives back received less its fee.
+  received_cents: z.number().default(0),
   // What is still missing. Zero or less means settled, which is what `paid` reports.
   balance_cents: z.number().default(0),
   // The part of paid_cents that came from the client's lump-sum payments, and the day of

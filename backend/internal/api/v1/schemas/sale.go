@@ -147,6 +147,10 @@ type SaleResponse struct {
 	// PaidCents is the sum of the sale's payments, which can exceed AmountCents (the
 	// client overpaid) or go negative (more was handed back than came in).
 	PaidCents int `json:"paid_cents"`
+	// ReceivedCents is the money that reached the sale. On a cancelled sale it also holds
+	// what the sale had when it was cancelled, which the replay of the client's lump sums
+	// takes off PaidCents. What goes back to the client is ReceivedCents less the fee.
+	ReceivedCents int `json:"received_cents"`
 	// BalanceCents is what is still missing: AmountCents - PaidCents. Zero or less means
 	// settled, which is exactly what Paid reports.
 	BalanceCents int `json:"balance_cents"`

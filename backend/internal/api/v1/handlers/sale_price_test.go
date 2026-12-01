@@ -99,3 +99,39 @@ func TestCancelledSaleAmountCannotBeTyped(t *testing.T) {
 		}
 	})
 }
+
+// What went back to the client on a cancellation is what reached the sale less the fee, and
+// it has to stay readable after the client's replay left only the fee on the sale: the
+// lump sum was paid before the cancellation, so paid_cents falls to the fee and the rest is
+// credit tied to no sale. received_cents keeps the figure from the moment of cancellation.
+func TestCancelledSaleKeepsWhatItReceivedAfterTheCreditReplay(t *testing.T) {
+	runInTx(t, func(tx *gorm.DB) {
+		client := seedClient(t, tx)
+		target := seedClientSale(t, tx, client.ID, 110_000, time.Now())
+		if rec := callCreateClientPayment(t, tx, clientPaymentBody(client.ID, 110_000)); rec.Code != http.StatusCreated {
+			t.Fatalf("client payment status = %d (body: %s)", rec.Code, rec.Body.String())
+		}
+		var issuance data.Issuance
+		if err := tx.First(&issuance, "id = ?", target.IssuanceID).Error; err != nil {
+			t.Fatalf("reading the issuance: %v", err)
+		}
+		if rec := callCancel(tx, issuance.ID, issuance.IssuerID, `{"cancellation_fee":30000}`); rec.Code != http.StatusOK {
+			t.Fatalf("cancel status = %d (body: %s)", rec.Code, rec.Body.String())
+		}
+
+		// Any edit that returns the row will do; a note leaves the money alone.
+		got := decodeSale(t, callUpdateSale(t, tx, target.ID, `{"note":"x"}`).Body.Bytes()).Data
+		if got.PaidCents != 30_000 || creditOf(t, tx, client.ID) != 80_000 {
+			t.Fatalf("paid %d credit %d, want 30000 / 80000: the lump sum should have left the sale", got.PaidCents, creditOf(t, tx, client.ID))
+		}
+		if got.ReceivedCents != 110_000 {
+			t.Errorf("received = %d, want 110000", got.ReceivedCents)
+		}
+
+		// The figure is stored on the issuance, which is what survives the replay.
+		var stored data.Issuance
+		if err := tx.First(&stored, "id = ?", issuance.ID).Error; err != nil || stored.ReceivedAtCancellationCents == nil || *stored.ReceivedAtCancellationCents != 110_000 {
+			t.Errorf("stored received at cancellation = %v (%v), want 110000", stored.ReceivedAtCancellationCents, err)
+		}
+	})
+}

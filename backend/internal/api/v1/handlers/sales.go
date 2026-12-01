@@ -94,7 +94,14 @@ type saleRow struct {
 	// AdjustmentCents is what the ticket's alterations add to the price (sale.AdjustmentCentsJoin).
 	AdjustmentCents int
 	PaidCents       int
-	CancelledAt     *time.Time
+	// SurplusToCreditCents is what a sale's own payments held beyond what it needed and
+	// the replay already moved to the client's credit (the negative lines it wrote on this
+	// very sale). Once moved, PaidCents no longer shows it.
+	SurplusToCreditCents int
+	// ReceivedAtCancellationCents is what the sale held when it was cancelled; see
+	// data.Issuance.ReceivedAtCancellationCents.
+	ReceivedAtCancellationCents *int
+	CancelledAt                 *time.Time
 	// CancellationFee is the airline's fee on a cancelled ticket, which the client pays.
 	CancellationFee *int
 	// PriceAdjustmentCents is what the payments control set on top of the computed price.
@@ -130,10 +137,12 @@ func saleListQuery(db *gorm.DB) *gorm.DB {
 			issuances.taxes,
 			COALESCE(adjustments.cents, 0) AS adjustment_cents,
 			COALESCE(payments.paid_cents, 0) AS paid_cents,
+			COALESCE(payments.surplus_to_credit_cents, 0) AS surplus_to_credit_cents,
 			COALESCE(payments.client_payment_cents, 0) AS client_payment_cents,
 			payments.client_payment_paid_on,
 			issuances.cancelled_at,
 			issuances.cancellation_fee,
+			issuances.received_at_cancellation_cents,
 			issuances.account_id,
 			users.name AS issuer_name,
 			account_nicknames.nickname AS account_nickname,
@@ -157,6 +166,7 @@ func saleListQuery(db *gorm.DB) *gorm.DB {
 		Joins(`LEFT JOIN (
 			SELECT sale_id,
 				SUM(amount_cents) AS paid_cents,
+				-SUM(amount_cents) FILTER (WHERE credit_from_sale_id = sale_id) AS surplus_to_credit_cents,
 				SUM(amount_cents) FILTER (WHERE client_payment_id IS NOT NULL
 					OR credit_from_sale_id <> sale_id) AS client_payment_cents,
 				MAX(paid_on) FILTER (WHERE client_payment_id IS NOT NULL
@@ -187,6 +197,17 @@ func saleAccountLabel(row saleRow) string {
 	return row.AccountID
 }
 
+// receivedCentsOf is the money that reached the sale. A cancelled sale keeps the larger of
+// what it held when it was cancelled and what it holds now: the first survives the replay of
+// the client's lump sums, the second covers money recorded on it after the cancellation.
+func receivedCentsOf(row saleRow) int {
+	received := row.PaidCents + row.SurplusToCreditCents
+	if row.CancelledAt != nil && row.ReceivedAtCancellationCents != nil {
+		received = max(received, *row.ReceivedAtCancellationCents)
+	}
+	return received
+}
+
 func toSaleResponse(row saleRow) schemas.SaleResponse {
 	amount := sale.PointsValueCents(row.Points, row.ValueOfTheThousand) + row.AdjustmentCents
 	if row.Taxes != nil {
@@ -211,6 +232,7 @@ func toSaleResponse(row saleRow) schemas.SaleResponse {
 	return schemas.SaleResponse{
 		ID:                   row.ID,
 		PaidCents:            row.PaidCents,
+		ReceivedCents:        receivedCentsOf(row),
 		ClientPaymentCents:   row.ClientPaymentCents,
 		ClientPaymentPaidOn:  clientPaymentPaidOn,
 		AdjustmentCents:      row.AdjustmentCents,

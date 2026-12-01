@@ -125,6 +125,19 @@ func PaidCents(db *gorm.DB, saleID string) (int, error) {
 	return *total, nil
 }
 
+// ReceivedCents is the money that reached a sale: its payments plus whatever the client's
+// replay already moved off it to the client's credit (the negative lines it wrote on this
+// very sale). PaidCents alone drops by that surplus, so it under-reports a sale that was
+// paid beyond what it needed.
+func ReceivedCents(db *gorm.DB, saleID string) (int, error) {
+	var total int
+	err := db.Model(&data.SalePayment{}).
+		Where("sale_id = ?", saleID).
+		Select("COALESCE(SUM(amount_cents), 0) - COALESCE(SUM(amount_cents) FILTER (WHERE credit_from_sale_id = sale_id), 0)").
+		Scan(&total).Error
+	return total, err
+}
+
 // BalanceCents is the money still to move on a sale, signed: positive is owed by the
 // client, negative is owed back to them, zero is nothing left to do.
 //
