@@ -105,6 +105,53 @@ export const clientPaymentHistoryItemSchema = z.object({
 
 export type ClientPaymentHistoryItem = z.infer<typeof clientPaymentHistoryItemSchema>
 
+// Money handed back to a client out of their credit. It only takes the value off the
+// credit; no sale's balance moves. sale_id names the cancelled line it came from.
+export const createClientRefundSchema = {
+  request: z.object({
+    client_id: z.string(),
+    amount_cents: z.number().int().positive(),
+    paid_on: z.string(),
+    note: z.string().optional(),
+    sale_id: z.string().optional(),
+  }),
+  response: z.object({
+    success: z.boolean(),
+    message: z.string(),
+    data: z
+      .object({
+        client_refund_id: z.string(),
+        credit_cents: z.number(),
+      })
+      .nullish(),
+  }),
+}
+
+export const undoClientRefundSchema = {
+  response: z.object({
+    success: z.boolean(),
+    message: z.string(),
+    data: z.object({ credit_cents: z.number() }).nullish(),
+  }),
+}
+
+export const clientRefundHistoryItemSchema = z.object({
+  id: z.string(),
+  client_id: z.string().optional(),
+  client_name: z.string().optional(),
+  sale_id: z.string().nullable(),
+  program_locator: z.string().nullable(),
+  amount_cents: z.number(),
+  paid_on: z.string(),
+  note: z.string().nullable(),
+  created_by_name: z.string(),
+  created_at: z.string(),
+  deleted_at: z.string().nullable(),
+  deleted_by_name: z.string().nullable(),
+})
+
+export type ClientRefundHistoryItem = z.infer<typeof clientRefundHistoryItemSchema>
+
 export const getClientPaymentsSchema = {
   response: z.object({
     success: z.boolean(),
@@ -113,6 +160,8 @@ export const getClientPaymentsSchema = {
       .object({
         credit_cents: z.number(),
         payments: z.array(clientPaymentHistoryItemSchema),
+        // Absent on a response from an API that predates refunds.
+        refunds: z.array(clientRefundHistoryItemSchema).default([]),
       })
       .nullish(),
   }),

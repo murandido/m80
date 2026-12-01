@@ -14,6 +14,11 @@ import {
   type ClientPaymentRecorded,
 } from "@/components/sales/client-payment-popover"
 import { ClientPaymentsHistoryPopover } from "@/components/sales/client-payments-history-popover"
+import {
+  ClientRefundPopover,
+  summarizeClientRefund,
+  type ClientRefundRecorded,
+} from "@/components/sales/client-refund-popover"
 import { SaleNoteCell } from "@/components/sales/sale-note-cell"
 import {
   SaleStatusButton,
@@ -28,6 +33,7 @@ import {
   createSalePaymentAction,
   deleteSalePaymentAction,
   undoClientPaymentAction,
+  undoClientRefundAction,
   updateSaleAction,
 } from "@/actions/sale"
 import { SALES_PAGE_SIZE, useSalesWindow } from "@/components/sales/use-sales-window"
@@ -627,6 +633,19 @@ export function SalesClientsTable({
     )
   }
 
+  // A refund takes money off the client's credit and touches no sale line beyond the one
+  // it came from, so the window is refetched and the footer's credit follows the route.
+  function handleClientRefundRecorded(result: ClientRefundRecorded) {
+    list.refresh()
+    router.refresh()
+    pushUndo(async () => {
+      const undone = await undoClientRefundAction(result.client_refund_id)
+      if ("error" in undone) toast.error(undone.error)
+      list.refresh()
+      router.refresh()
+    }, summarizeClientRefund(result))
+  }
+
   function handleClientPaymentUndoneFromHistory(clientPaymentId: string) {
     const key = clientPaymentUndoKey(clientPaymentId)
     const entry = undoStack.current.find((e) => e.key === key)
@@ -879,9 +898,29 @@ export function SalesClientsTable({
               {formatCurrencyBRL(owedCents)}
             </span>
             <span role="cell" className="col-span-2 text-xs font-normal text-slate-600 @4xl:col-span-3">
-              {clientCreditCents !== null && clientCreditCents > 0
-                ? `Crédito do cliente: ${formatCurrencyBRL(clientCreditCents)} (entra nas próximas emissões)`
-                : "Soma do que falta receber em todas as emissões do filtro, descontadas as devoluções."}
+              {clientCreditCents !== null && clientCreditCents > 0 ? (
+                <span className="flex flex-wrap items-center gap-x-2">
+                  {`Crédito do cliente: ${formatCurrencyBRL(clientCreditCents)} (entra nas próximas emissões)`}
+                  {filteredClientId && (
+                    <ClientRefundPopover
+                      clientId={filteredClientId}
+                      clientName={filteredClient?.name}
+                      defaultAmountCents={clientCreditCents}
+                      onRecorded={handleClientRefundRecorded}
+                    >
+                      <button
+                        type="button"
+                        title="Já devolveu esse dinheiro ao cliente? Lance a devolução"
+                        className="text-sky-700 underline-offset-2 hover:underline"
+                      >
+                        Devolver ao cliente
+                      </button>
+                    </ClientRefundPopover>
+                  )}
+                </span>
+              ) : (
+                "Soma do que falta receber em todas as emissões do filtro, descontadas as devoluções."
+              )}
             </span>
           </div>
         )}
@@ -917,6 +956,10 @@ export function SalesClientsTable({
               clientName={payingClient?.name}
               across={{ clientIds: selectedClientIds, agencyId, dateFrom, dateTo }}
               onUndone={handleClientPaymentUndoneFromHistory}
+              onRefundUndone={() => {
+                list.refresh()
+                router.refresh()
+              }}
             />
           </div>
         </div>
