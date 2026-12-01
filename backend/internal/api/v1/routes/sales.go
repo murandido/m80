@@ -70,5 +70,8 @@ func RegisterSaleRoutes(r chi.Router, db *gorm.DB, broker *events.Broker) {
 		// a wrong amount, which would otherwise sit in the client's credit for good.
 		r.Get("/client-payments", saleHandler.GetClientPayments)
 		r.Delete("/client-payments/{paymentID}", saleHandler.DeleteClientPayment)
+		// Money handed back out of that credit, and taking it back.
+		r.Post("/client-refunds", saleHandler.CreateClientRefund)
+		r.Delete("/client-refunds/{refundID}", saleHandler.DeleteClientRefund)
 	})
 }

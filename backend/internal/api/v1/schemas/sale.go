@@ -71,6 +71,8 @@ type ClientPaymentHistoryResponse struct {
 	// CreditCents is what the active payments brought in and no sale took.
 	CreditCents int                        `json:"credit_cents" example:"20000"`
 	Payments    []ClientPaymentHistoryItem `json:"payments"`
+	// Refunds is the money handed back out of that credit, listed beside the payments.
+	Refunds []ClientRefundHistoryItem `json:"refunds"`
 }
 
 // ClientPaymentHistoryItem is one lump sum and where its money is now.
@@ -97,6 +99,63 @@ type ClientPaymentAllocation struct {
 	SaleID         string `json:"sale_id"`
 	ProgramLocator string `json:"program_locator" example:"ABC123"`
 	AmountCents    int    `json:"amount_cents" example:"50000"`
+}
+
+// CreateClientRefundRequest is the payload for POST /sales/client-refunds: money handed
+// back to a client out of their credit.
+type CreateClientRefundRequest struct {
+	ClientID string `json:"client_id" validate:"required,uuid"`
+	// AmountCents is in centavos, positive, and cannot be more than the client's credit.
+	AmountCents int `json:"amount_cents" validate:"required,gt=0" example:"80000"`
+	// PaidOn (YYYY-MM-DD) is the day the money went back.
+	PaidOn string  `json:"paid_on" validate:"required,datetime=2006-01-02" example:"2026-12-01"`
+	Note   *string `json:"note" validate:"omitempty"`
+	// SaleID is the cancelled line the money came from, when it came from one. Only
+	// informational: it makes the line read "devolvido" and moves no balance.
+	SaleID *string `json:"sale_id" validate:"omitempty,uuid"`
+}
+
+// ClientRefundResponse says what a refund left of the client's credit.
+type ClientRefundResponse struct {
+	ClientRefundID string `json:"client_refund_id"`
+	// CreditCents is the client's credit after the refund.
+	CreditCents int `json:"credit_cents" example:"30000"`
+}
+
+// ClientRefundSingleResponse is the envelope returned by POST /sales/client-refunds.
+type ClientRefundSingleResponse struct {
+	Success bool                 `json:"success"`
+	Message string               `json:"message"`
+	Data    ClientRefundResponse `json:"data"`
+}
+
+// ClientRefundUndoResponse says what the credit is after a refund was taken back.
+type ClientRefundUndoResponse struct {
+	CreditCents int `json:"credit_cents" example:"110000"`
+}
+
+// ClientRefundUndoSingleResponse is the envelope returned by DELETE /sales/client-refunds/{id}.
+type ClientRefundUndoSingleResponse struct {
+	Success bool                     `json:"success"`
+	Message string                   `json:"message"`
+	Data    ClientRefundUndoResponse `json:"data"`
+}
+
+// ClientRefundHistoryItem is one refund in the client's history, undone ones included.
+type ClientRefundHistoryItem struct {
+	ID         string `json:"id"`
+	ClientID   string `json:"client_id"`
+	ClientName string `json:"client_name"`
+	// SaleID and ProgramLocator name the cancelled line it came from, when it came from one.
+	SaleID         *string    `json:"sale_id"`
+	ProgramLocator *string    `json:"program_locator"`
+	AmountCents    int        `json:"amount_cents" example:"80000"`
+	PaidOn         string     `json:"paid_on" example:"2026-12-01"`
+	Note           *string    `json:"note"`
+	CreatedByName  string     `json:"created_by_name"`
+	CreatedAt      time.Time  `json:"created_at"`
+	DeletedAt      *time.Time `json:"deleted_at"`
+	DeletedByName  *string    `json:"deleted_by_name"`
 }
 
 // ClientPaymentUndoResponse says what undoing a payment moved.
@@ -151,6 +210,9 @@ type SaleResponse struct {
 	// what the sale had when it was cancelled, which the replay of the client's lump sums
 	// takes off PaidCents. What goes back to the client is ReceivedCents less the fee.
 	ReceivedCents int `json:"received_cents"`
+	// RefundedCents is what was handed back to the client from this cancelled line
+	// (client_refunds pointing at it, undone ones left out). Zero on a live sale.
+	RefundedCents int `json:"refunded_cents"`
 	// BalanceCents is what is still missing: AmountCents - PaidCents. Zero or less means
 	// settled, which is exactly what Paid reports.
 	BalanceCents int `json:"balance_cents"`
