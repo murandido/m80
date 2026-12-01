@@ -427,6 +427,7 @@ func (h *SaleHandler) sendClientPaymentHistory(w http.ResponseWriter, r *http.Re
 // @Success      200  {object}  schemas.ClientPaymentUndoSingleResponse
 // @Failure      401  {object}  schemas.ErrorResponse "Não autenticado"
 // @Failure      404  {object}  schemas.ErrorResponse "Pagamento não encontrado ou já desfeito"
+// @Failure      409  {object}  schemas.ErrorResponse "O crédito já foi devolvido ao cliente"
 // @Failure      500  {object}  schemas.ErrorResponse "Erro ao desfazer o pagamento"
 // @Router       /sales/client-payments/{paymentID} [delete]
 func (h *SaleHandler) DeleteClientPayment(w http.ResponseWriter, r *http.Request) {
@@ -452,6 +453,10 @@ func (h *SaleHandler) DeleteClientPayment(w http.ResponseWriter, r *http.Request
 	})
 	if errors.Is(err, sale.ErrClientPaymentNotFound) {
 		utils.SendError(w, r, http.StatusNotFound, "Pagamento não encontrado ou já desfeito")
+		return
+	}
+	if errors.Is(err, sale.ErrCreditBelowRefunds) {
+		utils.SendError(w, r, http.StatusConflict, "Esse pagamento já foi devolvido ao cliente em parte; desfaça a devolução primeiro")
 		return
 	}
 	if err != nil {
