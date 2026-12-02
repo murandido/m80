@@ -3,14 +3,22 @@
 import { useState } from "react"
 import { History } from "lucide-react"
 import { toast } from "sonner"
-import { getClientPaymentsAction, undoClientPaymentAction } from "@/actions/sale"
+import {
+  getClientPaymentsAction,
+  undoClientPaymentAction,
+  undoClientRefundAction,
+} from "@/actions/sale"
 import { NO_CLIENT } from "@/app/dashboard/sales/period-params"
 import { Button } from "@/components/ui/button"
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover"
 import { Spinner } from "@/components/ui/spinner"
 import { formatCurrencyBRL } from "@/lib/currency"
 import { cn } from "@/lib/utils"
-import type { ClientPaymentHistory, ClientPaymentHistoryItem } from "@/schemas/sale"
+import type {
+  ClientPaymentHistory,
+  ClientPaymentHistoryItem,
+  ClientRefundHistoryItem,
+} from "@/schemas/sale"
 
 interface ClientPaymentsHistoryPopoverProps {
   // The client whose whole history to show. Empty shows every filtered client's payments
@@ -27,6 +35,8 @@ interface ClientPaymentsHistoryPopoverProps {
   // Called after a payment is undone, so the table picks up the sales it moved and drops
   // the undo it was still offering for that payment.
   onUndone: (clientPaymentId: string) => void
+  // Called after a refund is undone: the credit it had taken off is back.
+  onRefundUndone: () => void
 }
 
 // YYYY-MM-DD as the operator reads it, without a Date round trip that could shift the day.
@@ -44,6 +54,7 @@ export function ClientPaymentsHistoryPopover({
   clientName,
   across,
   onUndone,
+  onRefundUndone,
 }: ClientPaymentsHistoryPopoverProps) {
   const [open, setOpen] = useState(false)
   const [history, setHistory] = useState<ClientPaymentHistory | null>(null)
@@ -93,6 +104,24 @@ export function ClientPaymentsHistoryPopover({
     void load()
   }
 
+  async function handleUndoRefund(refund: ClientRefundHistoryItem) {
+    if (armedId !== refund.id) {
+      setArmedId(refund.id)
+      return
+    }
+    setArmedId(null)
+    setUndoingId(refund.id)
+    const response = await undoClientRefundAction(refund.id)
+    setUndoingId(null)
+    if ("error" in response) {
+      toast.error(response.error)
+      return
+    }
+    toast.success(`Devolução de ${formatCurrencyBRL(refund.amount_cents)} desfeita.`)
+    onRefundUndone()
+    void load()
+  }
+
   const realClientIds = across.clientIds.filter((id) => id !== NO_CLIENT)
   const title = clientId
     ? (clientName ?? "Cliente")
@@ -132,12 +161,61 @@ export function ClientPaymentsHistoryPopover({
           </div>
         )}
 
-        {history && history.payments.length === 0 && (
+        {history && history.payments.length === 0 && history.refunds.length === 0 && (
           <p className="text-muted-foreground px-3 py-6 text-center text-sm">
             {clientId
               ? "Nenhum pagamento registrado para esse cliente."
               : "Nenhum pagamento recebido no período."}
           </p>
+        )}
+
+        {history && history.refunds.length > 0 && (
+          <div className="border-b">
+            <p className="bg-slate-50 px-3 py-1 text-xs font-medium text-slate-500 uppercase">
+              Devoluções ao cliente
+            </p>
+            <ul className="max-h-40 divide-y overflow-auto">
+              {history.refunds.map((refund) => {
+                const undone = refund.deleted_at !== null
+                return (
+                  <li key={refund.id} className="flex flex-col gap-1 px-3 py-2 text-sm">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className={cn("tabular-nums", undone && "text-slate-400 line-through")}>
+                        {formatPaidOn(refund.paid_on)} ·{" "}
+                        <span className="font-medium">− {formatCurrencyBRL(refund.amount_cents)}</span>
+                        {refund.program_locator && (
+                          <span className="text-xs text-slate-500"> · {refund.program_locator}</span>
+                        )}
+                      </span>
+                      {!undone && (
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant={armedId === refund.id ? "destructive" : "ghost"}
+                          disabled={undoingId !== null}
+                          onClick={() => void handleUndoRefund(refund)}
+                          onBlur={() => setArmedId((id) => (id === refund.id ? null : id))}
+                          className="h-7 px-2 text-xs"
+                        >
+                          {undoingId === refund.id && <Spinner className="h-3 w-3" />}
+                          {armedId === refund.id ? "Confirmar" : "Desfazer"}
+                        </Button>
+                      )}
+                    </div>
+                    {!clientId && refund.client_name && (
+                      <p className="truncate text-xs font-medium text-slate-700">{refund.client_name}</p>
+                    )}
+                    <p className="text-xs text-slate-500">
+                      {undone
+                        ? `Desfeita por ${refund.deleted_by_name ?? "alguém"} · lançada por ${refund.created_by_name}`
+                        : `Lançada por ${refund.created_by_name}`}
+                      {refund.note ? ` · ${refund.note}` : ""}
+                    </p>
+                  </li>
+                )
+              })}
+            </ul>
+          </div>
         )}
 
         {history && history.payments.length > 0 && (

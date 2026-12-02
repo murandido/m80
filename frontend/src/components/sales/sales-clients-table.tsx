@@ -14,6 +14,11 @@ import {
   type ClientPaymentRecorded,
 } from "@/components/sales/client-payment-popover"
 import { ClientPaymentsHistoryPopover } from "@/components/sales/client-payments-history-popover"
+import {
+  ClientRefundPopover,
+  summarizeClientRefund,
+  type ClientRefundRecorded,
+} from "@/components/sales/client-refund-popover"
 import { SaleNoteCell } from "@/components/sales/sale-note-cell"
 import {
   SaleStatusButton,
@@ -28,6 +33,7 @@ import {
   createSalePaymentAction,
   deleteSalePaymentAction,
   undoClientPaymentAction,
+  undoClientRefundAction,
   updateSaleAction,
 } from "@/actions/sale"
 import { SALES_PAGE_SIZE, useSalesWindow } from "@/components/sales/use-sales-window"
@@ -627,6 +633,19 @@ export function SalesClientsTable({
     )
   }
 
+  // A refund takes money off the client's credit and touches no sale line beyond the one
+  // it came from, so the window is refetched and the footer's credit follows the route.
+  function handleClientRefundRecorded(result: ClientRefundRecorded) {
+    list.refresh()
+    router.refresh()
+    pushUndo(async () => {
+      const undone = await undoClientRefundAction(result.client_refund_id)
+      if ("error" in undone) toast.error(undone.error)
+      list.refresh()
+      router.refresh()
+    }, summarizeClientRefund(result))
+  }
+
   function handleClientPaymentUndoneFromHistory(clientPaymentId: string) {
     const key = clientPaymentUndoKey(clientPaymentId)
     const entry = undoStack.current.find((e) => e.key === key)
@@ -813,6 +832,7 @@ export function SalesClientsTable({
                 disabled={isSaving}
                 onCommit={(cents) => handleAmount(sale, cents)}
                 onCountAsPaid={() => handleCountAsPaid(sale)}
+                onRefunded={handleClientRefundRecorded}
                 onDraftingChange={(drafting) =>
                   setDraftingSaleId(drafting ? sale.id : null)
                 }
@@ -879,9 +899,29 @@ export function SalesClientsTable({
               {formatCurrencyBRL(owedCents)}
             </span>
             <span role="cell" className="col-span-2 text-xs font-normal text-slate-600 @4xl:col-span-3">
-              {clientCreditCents !== null && clientCreditCents > 0
-                ? `Crédito do cliente: ${formatCurrencyBRL(clientCreditCents)} (entra nas próximas emissões)`
-                : "Soma do que falta receber em todas as emissões do filtro, descontadas as devoluções."}
+              {clientCreditCents !== null && clientCreditCents > 0 ? (
+                <span className="flex flex-wrap items-center gap-x-2">
+                  {`Crédito do cliente: ${formatCurrencyBRL(clientCreditCents)} (entra nas próximas emissões)`}
+                  {filteredClientId && (
+                    <ClientRefundPopover
+                      clientId={filteredClientId}
+                      clientName={filteredClient?.name}
+                      defaultAmountCents={clientCreditCents}
+                      onRecorded={handleClientRefundRecorded}
+                    >
+                      <button
+                        type="button"
+                        title="Já devolveu esse dinheiro ao cliente? Lance a devolução"
+                        className="text-sky-700 underline-offset-2 hover:underline"
+                      >
+                        Devolver ao cliente
+                      </button>
+                    </ClientRefundPopover>
+                  )}
+                </span>
+              ) : (
+                "Soma do que falta receber em todas as emissões do filtro, descontadas as devoluções."
+              )}
             </span>
           </div>
         )}
@@ -917,6 +957,10 @@ export function SalesClientsTable({
               clientName={payingClient?.name}
               across={{ clientIds: selectedClientIds, agencyId, dateFrom, dateTo }}
               onUndone={handleClientPaymentUndoneFromHistory}
+              onRefundUndone={() => {
+                list.refresh()
+                router.refresh()
+              }}
             />
           </div>
         </div>
@@ -940,6 +984,7 @@ function AmountCell({
   disabled,
   onCommit,
   onCountAsPaid,
+  onRefunded,
   onDraftingChange,
 }: {
   sale: Sale
@@ -948,6 +993,8 @@ function AmountCell({
   onCommit: (amountCents: number) => void
   // Only offered on a cancelled sale with nothing received.
   onCountAsPaid: () => void
+  // A refund lanced from this cancelled line's shortcut.
+  onRefunded: (result: ClientRefundRecorded) => void
   // Told when typing starts and ends, so the list keeps this row mounted meanwhile.
   onDraftingChange: (drafting: boolean) => void
 }) {
@@ -1055,6 +1102,36 @@ function AmountCell({
       >
         {formatCurrencyBRL(shown)}
       </button>
+      )}
+      {cancelled && sale.client_id && refundedOf(sale) > 0 && (
+        <span className="flex flex-col items-end gap-0.5 @4xl:items-center">
+          {sale.refunded_cents > 0 && (
+            <span
+              className="rounded-full bg-emerald-100 px-1.5 py-0.5 text-[10px] font-semibold tracking-wide text-emerald-900 uppercase"
+              title={`${formatCurrencyBRL(sale.refunded_cents)} desse valor já voltou para o cliente`}
+            >
+              devolvido {formatCurrencyBRL(sale.refunded_cents)}
+            </span>
+          )}
+          {sale.refunded_cents < refundedOf(sale) && (
+            <ClientRefundPopover
+              clientId={sale.client_id}
+              clientName={sale.client_name ?? undefined}
+              defaultAmountCents={refundedOf(sale) - sale.refunded_cents}
+              saleId={sale.id}
+              onRecorded={onRefunded}
+            >
+              <button
+                type="button"
+                disabled={disabled}
+                title="O dinheiro já voltou para o cliente? Tira do crédito dele e marca esta linha como devolvida"
+                className="text-[11px] text-sky-700 underline-offset-2 hover:underline disabled:opacity-50"
+              >
+                {sale.refunded_cents > 0 ? "Devolver o resto" : "Marcar como devolvido"}
+              </button>
+            </ClientRefundPopover>
+          )}
+        </span>
       )}
       {cancelled && sale.received_cents === 0 && (
         <span className="flex flex-col items-end gap-0.5 @4xl:items-center">

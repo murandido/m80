@@ -317,10 +317,13 @@ func (h *SaleHandler) getClientPaymentsAcrossClients(w http.ResponseWriter, r *h
 	// paid_on is a calendar day with no time zone, so the period's days compare as they are
 	// - unlike issuances.created_at, which parseDateRange has to shift into UTC.
 	query := h.DB.Preload("CreatedBy").Preload("DeletedBy").Where("client_id IN ?", clientIDs)
+	var from, to time.Time
 	if day, err := time.Parse("2006-01-02", q.Get("date_from")); err == nil {
+		from = day
 		query = query.Where("paid_on >= ?", day)
 	}
 	if day, err := time.Parse("2006-01-02", q.Get("date_to")); err == nil {
+		to = day
 		query = query.Where("paid_on <= ?", day)
 	}
 
@@ -330,14 +333,15 @@ func (h *SaleHandler) getClientPaymentsAcrossClients(w http.ResponseWriter, r *h
 		return
 	}
 
-	h.sendClientPaymentHistory(w, r, payments, clientIDs)
+	h.sendClientPaymentHistory(w, r, payments, clientIDs, from, to)
 }
 
 // sendClientPaymentHistory adds to the payments where each one's money sits, whose it is,
 // and the credit the clients hold, and answers with the history.
-func (h *SaleHandler) sendClientPaymentHistory(w http.ResponseWriter, r *http.Request, payments []data.ClientPayment, clientIDs []string) {
+func (h *SaleHandler) sendClientPaymentHistory(w http.ResponseWriter, r *http.Request, payments []data.ClientPayment, clientIDs []string, refundPeriod ...time.Time) {
 	resp := schemas.ClientPaymentHistoryResponse{
 		Payments: make([]schemas.ClientPaymentHistoryItem, 0, len(payments)),
+		Refunds:  []schemas.ClientRefundHistoryItem{},
 	}
 	if len(payments) == 0 && len(clientIDs) == 0 {
 		utils.SendJSON(w, r, http.StatusOK, "Client payments retrieved successfully", resp)
@@ -414,7 +418,213 @@ func (h *SaleHandler) sendClientPaymentHistory(w http.ResponseWriter, r *http.Re
 		resp.Payments = append(resp.Payments, item)
 	}
 
+	refunds, err := h.clientRefundHistory(clientIDs, names, refundPeriod)
+	if err != nil {
+		utils.SendError(w, r, http.StatusInternalServerError, "Failed to fetch the client payments")
+		return
+	}
+	resp.Refunds = refunds
+
 	utils.SendJSON(w, r, http.StatusOK, "Client payments retrieved successfully", resp)
+}
+
+// clientRefundHistory lists the refunds of the clients, undone ones included. period is
+// the optional [from, to] pair the history of several clients is narrowed to.
+func (h *SaleHandler) clientRefundHistory(clientIDs []string, names map[string]string, period []time.Time) ([]schemas.ClientRefundHistoryItem, error) {
+	items := []schemas.ClientRefundHistoryItem{}
+	if len(clientIDs) == 0 {
+		return items, nil
+	}
+	query := h.DB.Preload("CreatedBy").Preload("DeletedBy").Where("client_id IN ?", clientIDs)
+	if len(period) == 2 {
+		if !period[0].IsZero() {
+			query = query.Where("paid_on >= ?", period[0])
+		}
+		if !period[1].IsZero() {
+			query = query.Where("paid_on <= ?", period[1])
+		}
+	}
+	var refunds []data.ClientRefund
+	if err := query.Order("paid_on DESC, created_at DESC, id").Find(&refunds).Error; err != nil {
+		return nil, err
+	}
+
+	locators := map[string]string{}
+	var saleIDs []string
+	for _, refund := range refunds {
+		if refund.SaleID != nil {
+			saleIDs = append(saleIDs, *refund.SaleID)
+		}
+	}
+	if len(saleIDs) > 0 {
+		var rows []struct {
+			SaleID         string
+			ProgramLocator string
+		}
+		if err := h.DB.Table("sales").
+			Select("sales.id AS sale_id, issuances.program_locator").
+			Joins("JOIN issuances ON issuances.id = sales.issuance_id").
+			Where("sales.id IN ?", saleIDs).Scan(&rows).Error; err != nil {
+			return nil, err
+		}
+		for _, row := range rows {
+			locators[row.SaleID] = row.ProgramLocator
+		}
+	}
+
+	for _, refund := range refunds {
+		item := schemas.ClientRefundHistoryItem{
+			ID:          refund.ID,
+			ClientID:    refund.ClientID,
+			ClientName:  names[refund.ClientID],
+			SaleID:      refund.SaleID,
+			AmountCents: refund.AmountCents,
+			PaidOn:      refund.PaidOn.Format("2006-01-02"),
+			Note:        refund.Note,
+			CreatedAt:   refund.CreatedAt,
+			DeletedAt:   refund.DeletedAt,
+		}
+		if refund.SaleID != nil {
+			if locator, ok := locators[*refund.SaleID]; ok {
+				item.ProgramLocator = &locator
+			}
+		}
+		if refund.CreatedBy != nil {
+			item.CreatedByName = refund.CreatedBy.Name
+		}
+		if refund.DeletedBy != nil {
+			item.DeletedByName = &refund.DeletedBy.Name
+		}
+		items = append(items, item)
+	}
+	return items, nil
+}
+
+// CreateClientRefund handles POST /sales/client-refunds
+// @Summary      Registrar uma devolução ao cliente
+// @Description  Registra dinheiro devolvido ao cliente e tira o valor do crédito dele. Não pode passar do crédito disponível. Não mexe no saldo de nenhuma venda. Pode ser desfeita por DELETE /sales/client-refunds/{id}.
+// @Tags         Vendas
+// @Accept       json
+// @Produce      json
+// @Security     BearerAuth
+// @Param        payload body  schemas.CreateClientRefundRequest  true "Devolução"
+// @Success      201  {object}  schemas.ClientRefundSingleResponse
+// @Failure      400  {object}  schemas.ErrorResponse "Payload inválido"
+// @Failure      401  {object}  schemas.ErrorResponse "Não autenticado"
+// @Failure      422  {object}  schemas.ErrorResponse "Cliente não encontrado, venda de outro cliente ou valor acima do crédito"
+// @Failure      500  {object}  schemas.ErrorResponse "Erro ao registrar a devolução"
+// @Router       /sales/client-refunds [post]
+func (h *SaleHandler) CreateClientRefund(w http.ResponseWriter, r *http.Request) {
+	userCtx, ok := r.Context().Value(middleware.UserContextKey).(data.User)
+	if !ok {
+		utils.SendError(w, r, http.StatusUnauthorized, "Unauthorized or invalid context")
+		return
+	}
+
+	var req schemas.CreateClientRefundRequest
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		utils.SendError(w, r, http.StatusBadRequest, "Invalid JSON payload")
+		return
+	}
+	if err := h.Validator.Struct(req); err != nil {
+		utils.SendError(w, r, http.StatusBadRequest, "Validation failed: "+err.Error())
+		return
+	}
+	paidOn, err := time.Parse("2006-01-02", req.PaidOn)
+	if err != nil {
+		utils.SendError(w, r, http.StatusBadRequest, "Data inválida (use AAAA-MM-DD)")
+		return
+	}
+	if !h.clientInScope(w, r, req.ClientID) {
+		return
+	}
+
+	// The line the money came from has to be this client's: the link is informational, but
+	// a refund pointing at somebody else's sale would make that line read "devolvido".
+	if req.SaleID != nil {
+		var owner data.Sale
+		if err := h.DB.Select("id", "client_id").First(&owner, "id = ?", *req.SaleID).Error; err != nil ||
+			owner.ClientID == nil || *owner.ClientID != req.ClientID {
+			utils.SendError(w, r, http.StatusUnprocessableEntity, "Essa emissão não é do cliente informado")
+			return
+		}
+	}
+
+	var refund data.ClientRefund
+	var credit int
+	err = h.DB.Transaction(func(tx *gorm.DB) error {
+		var txErr error
+		refund, credit, txErr = sale.RefundClientCredit(tx, req.ClientID, req.SaleID, req.AmountCents, paidOn, optionalText(req.Note), userCtx.ID)
+		return txErr
+	})
+	if errors.Is(err, sale.ErrClientNotFound) {
+		utils.SendError(w, r, http.StatusUnprocessableEntity, "Cliente não encontrado")
+		return
+	}
+	if errors.Is(err, sale.ErrRefundExceedsCredit) {
+		utils.SendError(w, r, http.StatusUnprocessableEntity, "O valor passa do crédito disponível do cliente")
+		return
+	}
+	if err != nil {
+		utils.SendError(w, r, http.StatusInternalServerError, "Failed to record the client refund: "+err.Error())
+		return
+	}
+
+	if req.SaleID != nil {
+		h.broadcastSaleUpdated(*req.SaleID)
+	}
+	utils.SendJSON(w, r, http.StatusCreated, "Client refund recorded successfully", schemas.ClientRefundResponse{
+		ClientRefundID: refund.ID,
+		CreditCents:    credit,
+	})
+}
+
+// DeleteClientRefund handles DELETE /sales/client-refunds/{refundID}
+// @Summary      Desfazer uma devolução ao cliente
+// @Description  Marca a devolução como desfeita (ela continua no histórico) e o valor volta ao crédito do cliente.
+// @Tags         Vendas
+// @Produce      json
+// @Security     BearerAuth
+// @Param        refundID path string true "UUID da devolução"
+// @Success      200  {object}  schemas.ClientRefundUndoSingleResponse
+// @Failure      401  {object}  schemas.ErrorResponse "Não autenticado"
+// @Failure      404  {object}  schemas.ErrorResponse "Devolução não encontrada ou já desfeita"
+// @Failure      500  {object}  schemas.ErrorResponse "Erro ao desfazer a devolução"
+// @Router       /sales/client-refunds/{refundID} [delete]
+func (h *SaleHandler) DeleteClientRefund(w http.ResponseWriter, r *http.Request) {
+	userCtx, ok := r.Context().Value(middleware.UserContextKey).(data.User)
+	if !ok {
+		utils.SendError(w, r, http.StatusUnauthorized, "Unauthorized or invalid context")
+		return
+	}
+	refundID := chi.URLParam(r, "refundID")
+
+	var refund data.ClientRefund
+	if err := h.DB.Select("client_id", "sale_id").First(&refund, "id = ?", refundID).Error; err == nil {
+		if !h.clientInScope(w, r, refund.ClientID) {
+			return
+		}
+	}
+
+	var credit int
+	err := h.DB.Transaction(func(tx *gorm.DB) error {
+		var txErr error
+		_, credit, txErr = sale.UndoClientRefund(tx, refundID, userCtx.ID)
+		return txErr
+	})
+	if errors.Is(err, sale.ErrClientRefundNotFound) {
+		utils.SendError(w, r, http.StatusNotFound, "Devolução não encontrada ou já desfeita")
+		return
+	}
+	if err != nil {
+		utils.SendError(w, r, http.StatusInternalServerError, "Failed to undo the client refund: "+err.Error())
+		return
+	}
+
+	if refund.SaleID != nil {
+		h.broadcastSaleUpdated(*refund.SaleID)
+	}
+	utils.SendJSON(w, r, http.StatusOK, "Client refund undone successfully", schemas.ClientRefundUndoResponse{CreditCents: credit})
 }
 
 // DeleteClientPayment handles DELETE /sales/client-payments/{paymentID}
@@ -427,6 +637,7 @@ func (h *SaleHandler) sendClientPaymentHistory(w http.ResponseWriter, r *http.Re
 // @Success      200  {object}  schemas.ClientPaymentUndoSingleResponse
 // @Failure      401  {object}  schemas.ErrorResponse "Não autenticado"
 // @Failure      404  {object}  schemas.ErrorResponse "Pagamento não encontrado ou já desfeito"
+// @Failure      409  {object}  schemas.ErrorResponse "O crédito já foi devolvido ao cliente"
 // @Failure      500  {object}  schemas.ErrorResponse "Erro ao desfazer o pagamento"
 // @Router       /sales/client-payments/{paymentID} [delete]
 func (h *SaleHandler) DeleteClientPayment(w http.ResponseWriter, r *http.Request) {
@@ -452,6 +663,10 @@ func (h *SaleHandler) DeleteClientPayment(w http.ResponseWriter, r *http.Request
 	})
 	if errors.Is(err, sale.ErrClientPaymentNotFound) {
 		utils.SendError(w, r, http.StatusNotFound, "Pagamento não encontrado ou já desfeito")
+		return
+	}
+	if errors.Is(err, sale.ErrCreditBelowRefunds) {
+		utils.SendError(w, r, http.StatusConflict, "Esse pagamento já foi devolvido ao cliente em parte; desfaça a devolução primeiro")
 		return
 	}
 	if err != nil {

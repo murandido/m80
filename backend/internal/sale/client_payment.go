@@ -189,7 +189,8 @@ func activePaymentsOf(tx *gorm.DB, clientID string) ([]data.ClientPayment, error
 }
 
 // CreditOf is the client's credit: what their active payments brought in minus what was
-// spread over sales, plus the surplus of their sales that no other sale took. The surplus
+// spread over sales and what was handed back to them (client_refunds), plus the surplus of
+// their sales that no other sale took. The surplus
 // term is the sum of the lines moving it: the negative line on the sale it left adds it,
 // the positive ones on the sales it covered take it back off. Right after a RebalanceClient
 // it is exactly what no open sale took.
@@ -213,8 +214,10 @@ func CreditOfClients(tx *gorm.DB, clientIDs []string) (int, error) {
 				WHERE cp.client_id IN ? AND cp.deleted_at IS NULL), 0)
 			- COALESCE((SELECT SUM(sp.amount_cents) FROM sale_payments sp
 				JOIN sales source ON source.id = sp.credit_from_sale_id
-				WHERE source.client_id IN ?), 0)`,
-		clientIDs, clientIDs, clientIDs).Scan(&credit).Error
+				WHERE source.client_id IN ?), 0)
+			- COALESCE((SELECT SUM(amount_cents) FROM client_refunds
+				WHERE client_id IN ? AND deleted_at IS NULL), 0)`,
+		clientIDs, clientIDs, clientIDs, clientIDs).Scan(&credit).Error
 	return credit, err
 }
 
@@ -453,6 +456,19 @@ func UndoClientPayment(tx *gorm.DB, paymentID, actorID string) (ClientPaymentRes
 	credit, err := CreditOf(tx, payment.ClientID)
 	if err != nil {
 		return ClientPaymentResult{}, err
+	}
+	// The payment funded money that already left as a refund: taking it back would leave
+	// the client's credit negative. The caller's transaction rolls the undo back.
+	if credit < 0 {
+		var refunds int64
+		if err := tx.Model(&data.ClientRefund{}).
+			Where("client_id = ? AND deleted_at IS NULL", payment.ClientID).
+			Count(&refunds).Error; err != nil {
+			return ClientPaymentResult{}, err
+		}
+		if refunds > 0 {
+			return ClientPaymentResult{}, ErrCreditBelowRefunds
+		}
 	}
 	return ClientPaymentResult{SaleIDs: saleIDs, CreditCents: credit}, nil
 }

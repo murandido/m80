@@ -101,7 +101,9 @@ type saleRow struct {
 	// ReceivedAtCancellationCents is what the sale held when it was cancelled; see
 	// data.Issuance.ReceivedAtCancellationCents.
 	ReceivedAtCancellationCents *int
-	CancelledAt                 *time.Time
+	// RefundedCents is what was handed back to the client from this line.
+	RefundedCents int
+	CancelledAt   *time.Time
 	// CancellationFee is the airline's fee on a cancelled ticket, which the client pays.
 	CancellationFee *int
 	// PriceAdjustmentCents is what the payments control set on top of the computed price.
@@ -138,6 +140,7 @@ func saleListQuery(db *gorm.DB) *gorm.DB {
 			COALESCE(adjustments.cents, 0) AS adjustment_cents,
 			COALESCE(payments.paid_cents, 0) AS paid_cents,
 			COALESCE(payments.surplus_to_credit_cents, 0) AS surplus_to_credit_cents,
+			COALESCE(refunds.refunded_cents, 0) AS refunded_cents,
 			COALESCE(payments.client_payment_cents, 0) AS client_payment_cents,
 			payments.client_payment_paid_on,
 			issuances.cancelled_at,
@@ -174,6 +177,13 @@ func saleListQuery(db *gorm.DB) *gorm.DB {
 			FROM sale_payments
 			GROUP BY sale_id
 		) AS payments ON payments.sale_id = sales.id`).
+		// What was handed back to the client from each cancelled line, undone refunds out.
+		Joins(`LEFT JOIN (
+			SELECT sale_id, SUM(amount_cents) AS refunded_cents
+			FROM client_refunds
+			WHERE sale_id IS NOT NULL AND deleted_at IS NULL
+			GROUP BY sale_id
+		) AS refunds ON refunds.sale_id = sales.id`).
 		// Deleting an issuance also deletes its sale, so this only matters for rows that
 		// predate that rule - but the join is hand-written, so nothing else would filter
 		// them out. A sale whose issuance was erased has nothing left to charge for.
@@ -233,6 +243,7 @@ func toSaleResponse(row saleRow) schemas.SaleResponse {
 		ID:                   row.ID,
 		PaidCents:            row.PaidCents,
 		ReceivedCents:        receivedCentsOf(row),
+		RefundedCents:        row.RefundedCents,
 		ClientPaymentCents:   row.ClientPaymentCents,
 		ClientPaymentPaidOn:  clientPaymentPaidOn,
 		AdjustmentCents:      row.AdjustmentCents,

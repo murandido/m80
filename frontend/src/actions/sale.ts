@@ -5,7 +5,9 @@ import { readActionError, readBackendJson } from "@/lib/backend-response"
 import { env } from "@/lib/env"
 import {
   createClientPaymentSchema,
+  createClientRefundSchema,
   getClientPaymentsSchema,
+  undoClientRefundSchema,
   undoClientPaymentSchema,
   updateSaleSchema,
 } from "@/schemas/sale"
@@ -200,6 +202,64 @@ export async function deleteSalePaymentAction(saleId: string, paymentId: string)
     }
 
     return { success: true as const }
+  } catch {
+    return { error: "Erro de conexão com o servidor." }
+  }
+}
+
+export async function createClientRefundAction(
+  data: z.infer<typeof createClientRefundSchema.request>,
+) {
+  const cookieStore = await cookies()
+  const token = cookieStore.get("auth_token")?.value
+
+  try {
+    const res = await fetch(`${env.BACKEND_URL}/api/v1/sales/client-refunds`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${token}`,
+      },
+      body: JSON.stringify(data),
+    })
+
+    if (!res.ok) {
+      return { error: await readActionError(res, "Erro ao registrar a devolução.") }
+    }
+
+    const parsed = createClientRefundSchema.response.safeParse(await readBackendJson(res))
+    const result = parsed.data?.data
+    if (!result) {
+      return { error: "Erro ao registrar a devolução." }
+    }
+
+    return { success: true as const, result }
+  } catch {
+    return { error: "Erro de conexão com o servidor." }
+  }
+}
+
+export async function undoClientRefundAction(clientRefundId: string) {
+  const cookieStore = await cookies()
+  const token = cookieStore.get("auth_token")?.value
+
+  try {
+    const res = await fetch(
+      `${env.BACKEND_URL}/api/v1/sales/client-refunds/${clientRefundId}`,
+      { method: "DELETE", headers: { Authorization: `Bearer ${token}` } },
+    )
+
+    if (!res.ok) {
+      return { error: await readActionError(res, "Erro ao desfazer a devolução.") }
+    }
+
+    const parsed = undoClientRefundSchema.response.safeParse(await readBackendJson(res))
+    const result = parsed.data?.data
+    if (!result) {
+      return { error: "Erro ao desfazer a devolução." }
+    }
+
+    return { success: true as const, result }
   } catch {
     return { error: "Erro de conexão com o servidor." }
   }
