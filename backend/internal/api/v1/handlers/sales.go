@@ -94,7 +94,14 @@ type saleRow struct {
 	// AdjustmentCents is what the ticket's alterations add to the price (sale.AdjustmentCentsJoin).
 	AdjustmentCents int
 	PaidCents       int
-	CancelledAt     *time.Time
+	// SurplusToCreditCents is what a sale's own payments held beyond what it needed and
+	// the replay already moved to the client's credit (the negative lines it wrote on this
+	// very sale). Once moved, PaidCents no longer shows it.
+	SurplusToCreditCents int
+	// ReceivedAtCancellationCents is what the sale held when it was cancelled; see
+	// data.Issuance.ReceivedAtCancellationCents.
+	ReceivedAtCancellationCents *int
+	CancelledAt                 *time.Time
 	// CancellationFee is the airline's fee on a cancelled ticket, which the client pays.
 	CancellationFee *int
 	// PriceAdjustmentCents is what the payments control set on top of the computed price.
@@ -130,10 +137,12 @@ func saleListQuery(db *gorm.DB) *gorm.DB {
 			issuances.taxes,
 			COALESCE(adjustments.cents, 0) AS adjustment_cents,
 			COALESCE(payments.paid_cents, 0) AS paid_cents,
+			COALESCE(payments.surplus_to_credit_cents, 0) AS surplus_to_credit_cents,
 			COALESCE(payments.client_payment_cents, 0) AS client_payment_cents,
 			payments.client_payment_paid_on,
 			issuances.cancelled_at,
 			issuances.cancellation_fee,
+			issuances.received_at_cancellation_cents,
 			issuances.account_id,
 			users.name AS issuer_name,
 			account_nicknames.nickname AS account_nickname,
@@ -157,6 +166,7 @@ func saleListQuery(db *gorm.DB) *gorm.DB {
 		Joins(`LEFT JOIN (
 			SELECT sale_id,
 				SUM(amount_cents) AS paid_cents,
+				-SUM(amount_cents) FILTER (WHERE credit_from_sale_id = sale_id) AS surplus_to_credit_cents,
 				SUM(amount_cents) FILTER (WHERE client_payment_id IS NOT NULL
 					OR credit_from_sale_id <> sale_id) AS client_payment_cents,
 				MAX(paid_on) FILTER (WHERE client_payment_id IS NOT NULL
@@ -187,6 +197,17 @@ func saleAccountLabel(row saleRow) string {
 	return row.AccountID
 }
 
+// receivedCentsOf is the money that reached the sale. A cancelled sale keeps the larger of
+// what it held when it was cancelled and what it holds now: the first survives the replay of
+// the client's lump sums, the second covers money recorded on it after the cancellation.
+func receivedCentsOf(row saleRow) int {
+	received := row.PaidCents + row.SurplusToCreditCents
+	if row.CancelledAt != nil && row.ReceivedAtCancellationCents != nil {
+		received = max(received, *row.ReceivedAtCancellationCents)
+	}
+	return received
+}
+
 func toSaleResponse(row saleRow) schemas.SaleResponse {
 	amount := sale.PointsValueCents(row.Points, row.ValueOfTheThousand) + row.AdjustmentCents
 	if row.Taxes != nil {
@@ -211,6 +232,7 @@ func toSaleResponse(row saleRow) schemas.SaleResponse {
 	return schemas.SaleResponse{
 		ID:                   row.ID,
 		PaidCents:            row.PaidCents,
+		ReceivedCents:        receivedCentsOf(row),
 		ClientPaymentCents:   row.ClientPaymentCents,
 		ClientPaymentPaidOn:  clientPaymentPaidOn,
 		AdjustmentCents:      row.AdjustmentCents,
@@ -241,6 +263,10 @@ func toSaleResponse(row saleRow) schemas.SaleResponse {
 
 // errAgencyOutOfScope is an agency_id the caller asked for but may not see. It answers like
 // an agency that does not exist.
+// errRefundAboveReceived is a refund typed on a cancelled sale that is more than the sale
+// ever received: the fee would have to be negative.
+var errRefundAboveReceived = errors.New("refund above what the sale received")
+
 var errAgencyOutOfScope = errors.New("agency outside the caller's scope")
 
 // resolveAgencyFilter reads the agency_id query param, falling back to the caller's default
@@ -938,6 +964,12 @@ func (h *SaleHandler) UpdateSale(w http.ResponseWriter, r *http.Request) {
 	// computed price, so a later correction to the points or the rate moves the total with
 	// it. Typing the computed price back clears the difference.
 	priceChanged := false
+	// A cancelled sale owes only the fee. The operator received the whole price but does
+	// not always hand all of it back, so the amount typed on a cancelled line is what goes
+	// back to the client, and the fee kept is whatever the sale received beyond it. Worked
+	// out inside the transaction below, after the sale is locked, so a payment landing
+	// meanwhile cannot make the figure stale.
+	var refundOfCancelled *int
 	if req.AmountCents != nil {
 		amount, err := saleAmountOf(h.DB, sale.ID)
 		if err != nil {
@@ -945,15 +977,15 @@ func (h *SaleHandler) UpdateSale(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if amount.Cancelled {
-			utils.SendError(w, r, http.StatusUnprocessableEntity, "O valor de uma venda cancelada é a multa de cancelamento")
-			return
+			refundOfCancelled = req.AmountCents
+		} else {
+			computed := amount.Cents - amount.PriceAdjustmentCents
+			updates["price_adjustment_cents"] = *req.AmountCents - computed
 		}
-		computed := amount.Cents - amount.PriceAdjustmentCents
-		updates["price_adjustment_cents"] = *req.AmountCents - computed
 		priceChanged = true
 	}
 
-	if len(updates) == 0 && req.Paid == nil {
+	if len(updates) == 0 && req.Paid == nil && refundOfCancelled == nil {
 		utils.SendError(w, r, http.StatusBadRequest, "No fields to update")
 		return
 	}
@@ -1044,6 +1076,20 @@ func (h *SaleHandler) UpdateSale(w http.ResponseWriter, r *http.Request) {
 				return err
 			}
 		}
+		if refundOfCancelled != nil {
+			var row saleRow
+			if err := saleListQuery(tx).Where("sales.id = ?", sale.ID).Scan(&row).Error; err != nil {
+				return err
+			}
+			received := receivedCentsOf(row)
+			if *refundOfCancelled > received {
+				return errRefundAboveReceived
+			}
+			if err := tx.Model(&data.Issuance{}).Where("id = ?", sale.IssuanceID).
+				Update("cancellation_fee", received-*refundOfCancelled).Error; err != nil {
+				return err
+			}
+		}
 		for _, clientID := range clientsToRebalance {
 			changed, err := rebalanceClient(tx, clientID)
 			if err != nil {
@@ -1081,6 +1127,10 @@ func (h *SaleHandler) UpdateSale(w http.ResponseWriter, r *http.Request) {
 		rebalancedSaleIDs = append(rebalancedSaleIDs, changed...)
 		return err
 	})
+	if errors.Is(err, errRefundAboveReceived) {
+		utils.SendError(w, r, http.StatusUnprocessableEntity, "Não dá para devolver mais do que a venda recebeu")
+		return
+	}
 	if err != nil {
 		utils.SendError(w, r, http.StatusInternalServerError, "Failed to update sale: "+err.Error())
 		return

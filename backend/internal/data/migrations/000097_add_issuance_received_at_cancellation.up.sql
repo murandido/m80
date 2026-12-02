@@ -1,0 +1,12 @@
+-- How much of the ticket's price had reached the sale at the moment it was cancelled.
+--
+-- A cancelled sale gives back what it received less the cancellation fee, but once the
+-- client's lump sums are replayed over the sale the evidence is gone: the sale only keeps
+-- the fee and the rest is the client's unspent credit, tied to no sale. The payments
+-- control needs the figure to say how much went back on each cancelled line, and to let
+-- the operator change the fee from it.
+--
+-- NULL for everything cancelled before this column existed, and for live issuances: those
+-- rows fall back to whatever the sale still holds, which is the behaviour they had.
+-- Additive and nullable, so nothing existing changes meaning.
+ALTER TABLE issuances ADD COLUMN received_at_cancellation_cents INTEGER;

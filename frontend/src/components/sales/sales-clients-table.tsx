@@ -6,6 +6,7 @@ import { usePathname, useRouter, useSearchParams } from "next/navigation"
 import { toast } from "sonner"
 import { ListFilter } from "lucide-react"
 import { ClientCombobox } from "@/components/clients/client-combobox"
+import { HoverCard, HoverCardContent, HoverCardTrigger } from "@/components/ui/hover-card"
 import { Skeleton } from "@/components/ui/skeleton"
 import {
   ClientPaymentPopover,
@@ -23,7 +24,12 @@ import {
   ClientColumnFilter,
   StatusColumnFilter,
 } from "@/components/sales/sales-column-filters"
-import { undoClientPaymentAction, updateSaleAction } from "@/actions/sale"
+import {
+  createSalePaymentAction,
+  deleteSalePaymentAction,
+  undoClientPaymentAction,
+  updateSaleAction,
+} from "@/actions/sale"
 import { SALES_PAGE_SIZE, useSalesWindow } from "@/components/sales/use-sales-window"
 import { createClientAction } from "@/actions/client"
 import {
@@ -32,6 +38,7 @@ import {
   singleClientId,
 } from "@/app/dashboard/sales/period-params"
 import { formatCurrencyBRL, parseCurrencyBRLInput } from "@/lib/currency"
+import { todayYmd } from "@/lib/date-range"
 import { cn } from "@/lib/utils"
 import type { Agency } from "@/schemas/agency"
 import type { Client } from "@/schemas/client"
@@ -502,8 +509,65 @@ export function SalesClientsTable({
     )
   }
 
+  // A cancelled sale that nothing was recorded on, but whose money did arrive: writes the
+  // payment of the full price, so the part above the fee becomes the client's credit.
+  function handleCountAsPaid(sale: Sale) {
+    markSaving(sale.id, true)
+    startTransition(async () => {
+      const result = await createSalePaymentAction(sale.id, {
+        amount_cents: sale.amount_cents - sale.received_cents,
+        paid_on: todayYmd(),
+        note: "Considerada paga após o cancelamento",
+      })
+      markSaving(sale.id, false)
+      if ("error" in result) {
+        toast.error(result.error)
+        return
+      }
+      pushUndo(async () => {
+        const undone = await deleteSalePaymentAction(sale.id, result.paymentId)
+        if ("error" in undone) toast.error(undone.error)
+        list.refresh()
+        router.refresh()
+      })
+      list.refresh()
+      router.refresh()
+    })
+  }
+
+  // On a cancelled line the amount is what goes back to the client, and the fee kept is
+  // whatever the sale received beyond it. The server works the fee out the same way; the
+  // patch only keeps the row honest until its answer arrives.
+  function handleRefundedAmount(sale: Sale, refundedCents: number) {
+    const previousRefund = refundedOf(sale)
+    if (refundedCents === previousRefund) return
+    if (refundedCents > sale.received_cents) {
+      toast.error("Não dá para devolver mais do que foi recebido.")
+      return
+    }
+    const fee = sale.received_cents - refundedCents
+    const patch: Partial<Sale> = {
+      cancellation_fee_cents: fee,
+      balance_cents: sale.balance_cents + (fee - sale.cancellation_fee_cents),
+    }
+    persist(sale, patch, { amount_cents: refundedCents }, "Erro ao salvar o valor.", () =>
+      pushUndo(() =>
+        persist(
+          { ...sale, ...patch },
+          {
+            cancellation_fee_cents: sale.cancellation_fee_cents,
+            balance_cents: sale.balance_cents,
+          },
+          { amount_cents: previousRefund },
+          "Erro ao desfazer.",
+        ),
+      ),
+    )
+  }
+
   // The amount to receive, typed as a total. Undo types the previous total back.
   function handleAmount(sale: Sale, amountCents: number) {
+    if (sale.cancelled_at) return handleRefundedAmount(sale, amountCents)
     if (amountCents === sale.amount_cents) return
     const previous = sale.amount_cents
     const delta = amountCents - sale.amount_cents
@@ -743,32 +807,16 @@ export function SalesClientsTable({
                   </span>
                 )}
               </span>
-              {isCancelled ? (
-                <span
-                  role="cell"
-                  className="text-right text-slate-900 tabular-nums @4xl:text-center"
-                  title={
-                    sale.cancellation_fee_cents > 0
-                      ? `Multa de cancelamento (a passagem era ${formatCurrencyBRL(sale.amount_cents)})`
-                      : undefined
-                  }
-                >
-                  {/* A cancelled sale with a fee is worth the fee: that is what the client owes
-                      for it, and what the button beside it settles or nets against. */}
-                  {formatCurrencyBRL(
-                    sale.cancellation_fee_cents > 0 ? sale.cancellation_fee_cents : sale.amount_cents,
-                  )}
-                </span>
-              ) : (
-                <AmountCell
-                  sale={sale}
-                  disabled={isSaving}
-                  onCommit={(cents) => handleAmount(sale, cents)}
-                  onDraftingChange={(drafting) =>
-                    setDraftingSaleId(drafting ? sale.id : null)
-                  }
-                />
-              )}
+              <AmountCell
+                sale={sale}
+                cancelled={isCancelled}
+                disabled={isSaving}
+                onCommit={(cents) => handleAmount(sale, cents)}
+                onCountAsPaid={() => handleCountAsPaid(sale)}
+                onDraftingChange={(drafting) =>
+                  setDraftingSaleId(drafting ? sale.id : null)
+                }
+              />
               <div role="cell" className={WIDE_CELL}>
                 <ClientCombobox
                   clients={rowClientOptions}
@@ -880,15 +928,26 @@ export function SalesClientsTable({
 // The amount to receive, editable in place. It is the total the client pays: the server keeps
 // how far it is from the computed price, and the badge says so. An alteration-day row shows
 // the alteration alone, so it is not where the total is typed - its issue-day row is.
+// What goes back to the client when a ticket is cancelled: what the sale received less the
+// fee kept. With no fee that is everything that came in.
+function refundedOf(sale: Sale) {
+  return Math.max(0, sale.received_cents - sale.cancellation_fee_cents)
+}
+
 function AmountCell({
   sale,
+  cancelled,
   disabled,
   onCommit,
+  onCountAsPaid,
   onDraftingChange,
 }: {
   sale: Sale
+  cancelled: boolean
   disabled: boolean
   onCommit: (amountCents: number) => void
+  // Only offered on a cancelled sale with nothing received.
+  onCountAsPaid: () => void
   // Told when typing starts and ends, so the list keeps this row mounted meanwhile.
   onDraftingChange: (drafting: boolean) => void
 }) {
@@ -897,8 +956,12 @@ function AmountCell({
     setDraftState(next)
     onDraftingChange(next !== null)
   }
-  const adjusted = sale.price_adjustment_cents !== 0
-  const editable = !disabled && !sale.alteration_day
+  const shown = cancelled ? refundedOf(sale) : sale.amount_cents
+  const adjusted = !cancelled && sale.price_adjustment_cents !== 0
+  // A cancelled line can only give back what it received, so with nothing received there
+  // is nothing to type.
+  const editable =
+    !disabled && !sale.alteration_day && (!cancelled || sale.received_cents > 0)
   const computed = sale.computed_amount_cents ?? sale.amount_cents - sale.price_adjustment_cents
 
   function commit() {
@@ -937,22 +1000,81 @@ function AmountCell({
       role="cell"
       className="flex flex-col items-end gap-0.5 text-slate-900 tabular-nums @4xl:items-center"
     >
+      {cancelled && sale.cancellation_fee_cents > 0 ? (
+        <HoverCard openDelay={150} closeDelay={50}>
+          <HoverCardTrigger asChild>
+          <button
+            type="button"
+            disabled={!editable}
+            onClick={() => setDraft((shown / 100).toFixed(2).replace(".", ","))}
+            title={
+              sale.alteration_day
+                ? "O valor total se edita na linha do dia da emissão"
+                : cancelled
+                  ? "Valor devolvido ao cliente. Clique para mudar"
+                  : "Clique para mudar o valor a receber"
+            }
+            className={cn(
+              "rounded px-1 tabular-nums",
+              editable && "cursor-text hover:bg-slate-200",
+            )}
+          >
+            {formatCurrencyBRL(shown)}
+          </button>
+          </HoverCardTrigger>
+          <HoverCardContent className="w-72 space-y-1 text-sm" align="center">
+            <p className="font-medium text-slate-900">Devolvido ao cliente</p>
+            <dl className="grid grid-cols-[1fr_auto] gap-x-3 gap-y-0.5 tabular-nums">
+              <dt className="text-slate-500">Recebido</dt>
+              <dd className="text-right">{formatCurrencyBRL(sale.received_cents)}</dd>
+              <dt className="text-slate-500">Multa retida</dt>
+              <dd className="text-right">− {formatCurrencyBRL(sale.cancellation_fee_cents)}</dd>
+              <dt className="border-t pt-0.5 font-medium text-slate-900">Devolvido</dt>
+              <dd className="border-t pt-0.5 text-right font-medium text-slate-900">
+                {formatCurrencyBRL(shown)}
+              </dd>
+            </dl>
+          </HoverCardContent>
+        </HoverCard>
+      ) : (
       <button
         type="button"
         disabled={!editable}
-        onClick={() => setDraft((sale.amount_cents / 100).toFixed(2).replace(".", ","))}
+        onClick={() => setDraft((shown / 100).toFixed(2).replace(".", ","))}
         title={
           sale.alteration_day
             ? "O valor total se edita na linha do dia da emissão"
-            : "Clique para mudar o valor a receber"
+            : cancelled
+              ? "Valor devolvido ao cliente. Clique para mudar"
+              : "Clique para mudar o valor a receber"
         }
         className={cn(
           "rounded px-1 tabular-nums",
           editable && "cursor-text hover:bg-slate-200",
         )}
       >
-        {formatCurrencyBRL(sale.amount_cents)}
+        {formatCurrencyBRL(shown)}
       </button>
+      )}
+      {cancelled && sale.received_cents === 0 && (
+        <span className="flex flex-col items-end gap-0.5 @4xl:items-center">
+          <span
+            className="rounded-full bg-amber-100 px-1.5 py-0.5 text-[10px] font-semibold tracking-wide text-amber-900 uppercase"
+            title="Nenhum pagamento registrado nesta emissão"
+          >
+            não paga
+          </span>
+          <button
+            type="button"
+            disabled={disabled}
+            onClick={onCountAsPaid}
+            title="Se o cliente já tinha pago e não constava, registra o valor total como pago: o valor volta como crédito, menos a multa"
+            className="text-[11px] text-sky-700 underline-offset-2 hover:underline disabled:opacity-50"
+          >
+            Já estava paga? Considerar paga
+          </button>
+        </span>
+      )}
       {adjusted && (
         <span
           className="rounded-full bg-sky-100 px-1.5 py-0.5 text-[10px] font-semibold tracking-wide text-sky-900 uppercase"

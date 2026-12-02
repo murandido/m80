@@ -107,6 +107,11 @@ type Issuance struct {
 	RefundedPoints     *int                 `gorm:"column:refunded_points" json:"refunded_points"`
 	RefundedTaxes      *int                 `gorm:"column:refunded_taxes" json:"refunded_taxes"`
 	CancellationFee    *int                 `gorm:"column:cancellation_fee" json:"cancellation_fee"`
+	// ReceivedAtCancellationCents is what had reached the sale when it was cancelled (see
+	// sale.ReceivedCents). The client's lump sums are replayed afterwards and leave only
+	// the fee on the sale, so this is the one place the amount to give back survives.
+	// NULL on live issuances and on cancellations that predate the column.
+	ReceivedAtCancellationCents *int `gorm:"column:received_at_cancellation_cents" json:"-"`
 	// CancelledCPFFee is what the supplier charges, in centavos, for the CPFs a cancelled
 	// booking burned on their account - the miles come back, the passengers do not. It is
 	// owed to the supplier, unlike CancellationFee, which the client pays.

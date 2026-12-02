@@ -1374,6 +1374,8 @@ func (h *IssuanceHandler) UncancelIssuance(w http.ResponseWriter, r *http.Reques
 		"refunded_points":  nil,
 		"refunded_taxes":   nil,
 		"cancellation_fee": nil,
+		// The figure only means something while the sale is cancelled.
+		"received_at_cancellation_cents": nil,
 		// Reverting a cancellation asserts the booking is live, which is the opposite of
 		// what cancellation_only claims. Left set, the row would count neither as issued
 		// (the flag suppresses it) nor as refunded (cancelled_at is nil now), and it would

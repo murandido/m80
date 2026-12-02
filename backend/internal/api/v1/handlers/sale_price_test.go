@@ -85,17 +85,84 @@ func TestClientPaymentCoversTheAdjustedAmount(t *testing.T) {
 	})
 }
 
-// A cancelled sale's amount is its cancellation fee, and is not typed.
-func TestCancelledSaleAmountCannotBeTyped(t *testing.T) {
+// What went back to the client on a cancellation is what reached the sale less the fee, and
+// it has to stay readable after the client's replay left only the fee on the sale: the
+// lump sum was paid before the cancellation, so paid_cents falls to the fee and the rest is
+// credit tied to no sale. received_cents keeps the figure from the moment of cancellation.
+func TestCancelledSaleKeepsWhatItReceivedAfterTheCreditReplay(t *testing.T) {
 	runInTx(t, func(tx *gorm.DB) {
 		client := seedClient(t, tx)
 		target := seedClientSale(t, tx, client.ID, 110_000, time.Now())
-		if err := tx.Model(&data.Issuance{}).Where("id = ?", target.IssuanceID).
-			Updates(map[string]any{"active": false, "cancelled_at": time.Now()}).Error; err != nil {
-			t.Fatalf("cancelling: %v", err)
+		if rec := callCreateClientPayment(t, tx, clientPaymentBody(client.ID, 110_000)); rec.Code != http.StatusCreated {
+			t.Fatalf("client payment status = %d (body: %s)", rec.Code, rec.Body.String())
 		}
-		if rec := callUpdateSale(t, tx, target.ID, `{"amount_cents":130000}`); rec.Code != http.StatusUnprocessableEntity {
-			t.Errorf("status = %d, want 422", rec.Code)
+		var issuance data.Issuance
+		if err := tx.First(&issuance, "id = ?", target.IssuanceID).Error; err != nil {
+			t.Fatalf("reading the issuance: %v", err)
+		}
+		if rec := callCancel(tx, issuance.ID, issuance.IssuerID, `{"cancellation_fee":30000}`); rec.Code != http.StatusOK {
+			t.Fatalf("cancel status = %d (body: %s)", rec.Code, rec.Body.String())
+		}
+
+		// Any edit that returns the row will do; a note leaves the money alone.
+		got := decodeSale(t, callUpdateSale(t, tx, target.ID, `{"note":"x"}`).Body.Bytes()).Data
+		if got.PaidCents != 30_000 || creditOf(t, tx, client.ID) != 80_000 {
+			t.Fatalf("paid %d credit %d, want 30000 / 80000: the lump sum should have left the sale", got.PaidCents, creditOf(t, tx, client.ID))
+		}
+		if got.ReceivedCents != 110_000 {
+			t.Errorf("received = %d, want 110000", got.ReceivedCents)
+		}
+
+		// The figure is stored on the issuance, which is what survives the replay.
+		var stored data.Issuance
+		if err := tx.First(&stored, "id = ?", issuance.ID).Error; err != nil || stored.ReceivedAtCancellationCents == nil || *stored.ReceivedAtCancellationCents != 110_000 {
+			t.Errorf("stored received at cancellation = %v (%v), want 110000", stored.ReceivedAtCancellationCents, err)
+		}
+	})
+}
+
+// Typing on a cancelled line sets what goes back to the client, and the fee kept is what the
+// sale received beyond it. The client's credit follows: it is the lump sum less the fee.
+func TestCancelledSaleAmountIsWhatGoesBackToTheClient(t *testing.T) {
+	runInTx(t, func(tx *gorm.DB) {
+		client := seedClient(t, tx)
+		target := seedClientSale(t, tx, client.ID, 110_000, time.Now())
+		if rec := callCreateClientPayment(t, tx, clientPaymentBody(client.ID, 110_000)); rec.Code != http.StatusCreated {
+			t.Fatalf("client payment status = %d (body: %s)", rec.Code, rec.Body.String())
+		}
+		var issuance data.Issuance
+		if err := tx.First(&issuance, "id = ?", target.IssuanceID).Error; err != nil {
+			t.Fatalf("reading the issuance: %v", err)
+		}
+		if rec := callCancel(tx, issuance.ID, issuance.IssuerID, `{}`); rec.Code != http.StatusOK {
+			t.Fatalf("cancel status = %d (body: %s)", rec.Code, rec.Body.String())
+		}
+		if credit := creditOf(t, tx, client.ID); credit != 110_000 {
+			t.Fatalf("credit with no fee = %d, want everything back (110000)", credit)
+		}
+
+		// Give back only 800: the sale keeps 300 as the fee.
+		rec := callUpdateSale(t, tx, target.ID, `{"amount_cents":80000}`)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("status = %d (body: %s)", rec.Code, rec.Body.String())
+		}
+		got := decodeSale(t, rec.Body.Bytes()).Data
+		if got.CancellationFeeCents != 30_000 || got.ReceivedCents != 110_000 {
+			t.Errorf("fee %d received %d, want 30000 / 110000", got.CancellationFeeCents, got.ReceivedCents)
+		}
+		if credit := creditOf(t, tx, client.ID); credit != 80_000 {
+			t.Errorf("credit = %d, want 80000", credit)
+		}
+
+		// Giving back everything clears the fee; more than was received is refused.
+		if rec := callUpdateSale(t, tx, target.ID, `{"amount_cents":110000}`); rec.Code != http.StatusOK {
+			t.Fatalf("full refund status = %d (body: %s)", rec.Code, rec.Body.String())
+		}
+		if credit := creditOf(t, tx, client.ID); credit != 110_000 {
+			t.Errorf("credit after a full refund = %d, want 110000", credit)
+		}
+		if rec := callUpdateSale(t, tx, target.ID, `{"amount_cents":110001}`); rec.Code != http.StatusUnprocessableEntity {
+			t.Errorf("refund above what was received: status %d, want 422", rec.Code)
 		}
 	})
 }

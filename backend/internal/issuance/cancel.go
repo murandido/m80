@@ -102,6 +102,21 @@ func Cancel(db *gorm.DB, issuance data.Issuance, in CancelInput, actorID string)
 		}
 	}
 
+	// What the sale held at this moment, taken after any paid-outside line above and before
+	// the recalculation below moves a client's money around: afterwards the sale keeps only
+	// the fee, and what goes back to the client could no longer be told.
+	var soldTicket data.Sale
+	if err := db.Select("id").Where("issuance_id = ?", issuance.ID).Limit(1).Find(&soldTicket).Error; err != nil {
+		return data.Issuance{}, err
+	}
+	if soldTicket.ID != "" {
+		received, err := sale.ReceivedCents(db, soldTicket.ID)
+		if err != nil {
+			return data.Issuance{}, err
+		}
+		columns["received_at_cancellation_cents"] = received
+	}
+
 	// A conditional write of the cancellation columns alone, never a Save of the whole
 	// row: every caller looked the issuance up before this without a lock, so the struct
 	// may already be stale. "active = TRUE" in the WHERE is the guard that actually holds -
