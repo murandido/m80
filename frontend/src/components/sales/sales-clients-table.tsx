@@ -832,6 +832,7 @@ export function SalesClientsTable({
                 disabled={isSaving}
                 onCommit={(cents) => handleAmount(sale, cents)}
                 onCountAsPaid={() => handleCountAsPaid(sale)}
+                onRefunded={handleClientRefundRecorded}
                 onDraftingChange={(drafting) =>
                   setDraftingSaleId(drafting ? sale.id : null)
                 }
@@ -983,6 +984,7 @@ function AmountCell({
   disabled,
   onCommit,
   onCountAsPaid,
+  onRefunded,
   onDraftingChange,
 }: {
   sale: Sale
@@ -991,6 +993,8 @@ function AmountCell({
   onCommit: (amountCents: number) => void
   // Only offered on a cancelled sale with nothing received.
   onCountAsPaid: () => void
+  // A refund lanced from this cancelled line's shortcut.
+  onRefunded: (result: ClientRefundRecorded) => void
   // Told when typing starts and ends, so the list keeps this row mounted meanwhile.
   onDraftingChange: (drafting: boolean) => void
 }) {
@@ -1098,6 +1102,36 @@ function AmountCell({
       >
         {formatCurrencyBRL(shown)}
       </button>
+      )}
+      {cancelled && sale.client_id && refundedOf(sale) > 0 && (
+        <span className="flex flex-col items-end gap-0.5 @4xl:items-center">
+          {sale.refunded_cents > 0 && (
+            <span
+              className="rounded-full bg-emerald-100 px-1.5 py-0.5 text-[10px] font-semibold tracking-wide text-emerald-900 uppercase"
+              title={`${formatCurrencyBRL(sale.refunded_cents)} desse valor já voltou para o cliente`}
+            >
+              devolvido {formatCurrencyBRL(sale.refunded_cents)}
+            </span>
+          )}
+          {sale.refunded_cents < refundedOf(sale) && (
+            <ClientRefundPopover
+              clientId={sale.client_id}
+              clientName={sale.client_name ?? undefined}
+              defaultAmountCents={refundedOf(sale) - sale.refunded_cents}
+              saleId={sale.id}
+              onRecorded={onRefunded}
+            >
+              <button
+                type="button"
+                disabled={disabled}
+                title="O dinheiro já voltou para o cliente? Tira do crédito dele e marca esta linha como devolvida"
+                className="text-[11px] text-sky-700 underline-offset-2 hover:underline disabled:opacity-50"
+              >
+                {sale.refunded_cents > 0 ? "Devolver o resto" : "Marcar como devolvido"}
+              </button>
+            </ClientRefundPopover>
+          )}
+        </span>
       )}
       {cancelled && sale.received_cents === 0 && (
         <span className="flex flex-col items-end gap-0.5 @4xl:items-center">
