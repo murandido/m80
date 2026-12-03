@@ -197,3 +197,21 @@ type SmilesStatementSingleResponse struct {
 type StatementSmilesCommitRequest struct {
 	Batches []StatementBatchSelection `json:"batches" validate:"required,min=1,dive"`
 }
+
+// SmilesBackfillRequest asks for the statement to be re-read from a chosen day.
+type SmilesBackfillRequest struct {
+	// From is the first day read, YYYY-MM-DD.
+	From string `json:"from" example:"2026-01-01"`
+}
+
+// SmilesBackfillResponse says how many lines the re-read window ended up with.
+type SmilesBackfillResponse struct {
+	Lines int `json:"lines" example:"436"`
+}
+
+// SmilesBackfillSingleResponse is the backfill route's envelope.
+type SmilesBackfillSingleResponse struct {
+	Success bool                   `json:"success" example:"true"`
+	Message string                 `json:"message" example:"Extrato relido"`
+	Data    SmilesBackfillResponse `json:"data"`
+}

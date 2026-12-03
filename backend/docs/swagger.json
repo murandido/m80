@@ -2700,6 +2700,100 @@
                 }
             }
         },
+        "/accounts/{id}/smiles-statement/backfill": {
+            "post": {
+                "security": [
+                    {
+                        "BearerAuth": []
+                    }
+                ],
+                "description": "Lê o extrato da conta desde o dia informado até hoje, mesmo que o saldo não tenha mudado, e substitui as linhas gravadas nesse período. Recusa gravar se a Smiles devolver menos linhas do que já há no período. Nenhum lote é criado.",
+                "consumes": [
+                    "application/json"
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "Estoque de pontos"
+                ],
+                "summary": "Reler o extrato da Smiles desde uma data",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "Conta",
+                        "name": "id",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "description": "Primeiro dia a ler",
+                        "name": "request",
+                        "in": "body",
+                        "required": true,
+                        "schema": {
+                            "$ref": "#/definitions/schemas.SmilesBackfillRequest"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/schemas.SmilesBackfillSingleResponse"
+                        }
+                    },
+                    "400": {
+                        "description": "Data inválida",
+                        "schema": {
+                            "$ref": "#/definitions/schemas.ErrorResponse"
+                        }
+                    },
+                    "401": {
+                        "description": "Não autenticado",
+                        "schema": {
+                            "$ref": "#/definitions/schemas.ErrorResponse"
+                        }
+                    },
+                    "403": {
+                        "description": "Requer dev",
+                        "schema": {
+                            "$ref": "#/definitions/schemas.ErrorResponse"
+                        }
+                    },
+                    "404": {
+                        "description": "Conta não encontrada",
+                        "schema": {
+                            "$ref": "#/definitions/schemas.ErrorResponse"
+                        }
+                    },
+                    "409": {
+                        "description": "Saldo mudou durante a leitura, ou extrato menor que o gravado",
+                        "schema": {
+                            "$ref": "#/definitions/schemas.ErrorResponse"
+                        }
+                    },
+                    "422": {
+                        "description": "Conta sem sessão ou sem acompanhar extrato",
+                        "schema": {
+                            "$ref": "#/definitions/schemas.ErrorResponse"
+                        }
+                    },
+                    "429": {
+                        "description": "A Smiles está limitando as tentativas",
+                        "schema": {
+                            "$ref": "#/definitions/schemas.ErrorResponse"
+                        }
+                    },
+                    "503": {
+                        "description": "A Smiles não respondeu",
+                        "schema": {
+                            "$ref": "#/definitions/schemas.ErrorResponse"
+                        }
+                    }
+                }
+            }
+        },
         "/accounts/{id}/smiles-statement/batch-links": {
             "post": {
                 "security": [
@@ -19765,6 +19859,41 @@
                 "target": {
                     "type": "string",
                     "example": "***77"
+                }
+            }
+        },
+        "schemas.SmilesBackfillRequest": {
+            "type": "object",
+            "properties": {
+                "from": {
+                    "description": "From is the first day read, YYYY-MM-DD.",
+                    "type": "string",
+                    "example": "2026-01-01"
+                }
+            }
+        },
+        "schemas.SmilesBackfillResponse": {
+            "type": "object",
+            "properties": {
+                "lines": {
+                    "type": "integer",
+                    "example": 436
+                }
+            }
+        },
+        "schemas.SmilesBackfillSingleResponse": {
+            "type": "object",
+            "properties": {
+                "data": {
+                    "$ref": "#/definitions/schemas.SmilesBackfillResponse"
+                },
+                "message": {
+                    "type": "string",
+                    "example": "Extrato relido"
+                },
+                "success": {
+                    "type": "boolean",
+                    "example": true
                 }
             }
         },
