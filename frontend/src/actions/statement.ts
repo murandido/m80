@@ -731,3 +731,34 @@ export async function disconnectSmilesAccountAction(
     return { error: "Erro de conexão com o servidor." }
   }
 }
+
+// Re-reads the Smiles statement from a chosen day, replacing the stored lines of that stretch.
+// Dev only; the API enforces it.
+export async function backfillSmilesStatementAction(
+  accountId: string,
+  from: string,
+): Promise<{ error: string } | { success: true; lines: number }> {
+  try {
+    const { base, token } = await accountsAuth()
+    const res = await fetch(
+      `${base}/${encodeURIComponent(accountId)}/smiles-statement/backfill`,
+      {
+        method: "POST",
+        headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
+        body: JSON.stringify({ from }),
+        cache: "no-store",
+      },
+    )
+    const json = await res.json().catch(() => null)
+    if (!res.ok) {
+      return { error: json?.message || "Erro ao reler o extrato." }
+    }
+    if (typeof json?.data?.lines !== "number") {
+      return { error: "Resposta inesperada do servidor." }
+    }
+    revalidatePath(`/dashboard/accounts/${accountId}/statement`)
+    return { success: true, lines: json.data.lines }
+  } catch {
+    return { error: "Erro de conexão com o servidor." }
+  }
+}

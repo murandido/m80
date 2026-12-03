@@ -98,6 +98,16 @@ func MarkDisconnected(db *gorm.DB, accountID string) error {
 	return db.Where("account_id = ?", accountID).Delete(&data.SmilesSyncState{}).Error
 }
 
+// countLinesFrom is how many lines are stored for the stretch a window starting on from
+// would replace.
+func countLinesFrom(db *gorm.DB, accountID string, from time.Time) (int64, error) {
+	var count int64
+	err := db.Model(&data.SmilesStatementLine{}).
+		Where("account_id = ? AND occurred_on >= ?", accountID, from).
+		Count(&count).Error
+	return count, err
+}
+
 // storeSession persists the rotated refresh token, and nothing else.
 //
 // It updates the one column rather than saving the loaded account struct, for the same reason
