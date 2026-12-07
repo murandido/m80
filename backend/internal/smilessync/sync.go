@@ -23,6 +23,15 @@ const windowDays = 31
 // retried on the next tick.
 const failureThreshold = 5
 
+// Why a backfill did not write. A ticker round treats these as "try again later" and says
+// nothing; a person waiting on the answer has to be told.
+var (
+	ErrStatementNotTracked = errors.New("smilessync: the account does not track its statement")
+	ErrNotConnected        = errors.New("smilessync: the account has no stored session")
+	ErrBalanceMoved        = errors.New("smilessync: the balance moved while the statement was being read")
+	ErrShortStatement      = errors.New("smilessync: the statement is shorter than what is stored")
+)
+
 // Reader is the slice of the smiles client this package needs. An interface so a round can be
 // tested against a fake without the live tenant; smiles.Client satisfies it.
 type Reader interface {
@@ -48,24 +57,51 @@ type Reader interface {
 // There is no step validating the statement against the balance, which is the one thing the
 // Azul round does and this one cannot: Smiles publishes no end-of-day balance to check against.
 func SyncAccount(ctx context.Context, db *gorm.DB, reader Reader, guard *SessionGuard, account data.Account, now time.Time) error {
+	_, err := runRound(ctx, db, reader, guard, account, now, nil)
+	return err
+}
+
+// Backfill is a round a person asks for, reading from a chosen day instead of the last month.
+// It pulls the statement even when the balance has not moved, and returns how many lines the
+// window ended up with.
+//
+// It is stricter than a ticker round about what it will overwrite: it replaces a much longer
+// stretch of history, so an answer shorter than what is already stored for that stretch is
+// refused instead of trusted.
+func Backfill(ctx context.Context, db *gorm.DB, reader Reader, guard *SessionGuard, account data.Account, from, now time.Time) (int, error) {
+	if !account.TracksStatement {
+		return 0, ErrStatementNotTracked
+	}
+	return runRound(ctx, db, reader, guard, account, now, &from)
+}
+
+// runRound is the shared body of SyncAccount and Backfill; backfillFrom is nil on a ticker
+// round. The returned count is the lines written, zero when the window was left alone.
+func runRound(ctx context.Context, db *gorm.DB, reader Reader, guard *SessionGuard, account data.Account, now time.Time, backfillFrom *time.Time) (int, error) {
 	unlock := guard.Lock(account.ID)
 	defer unlock()
 
 	state, err := loadOrInitState(db, account.ID)
 	if err != nil {
-		return fmt.Errorf("smilessync: loading state: %w", err)
+		return 0, fmt.Errorf("smilessync: loading state: %w", err)
 	}
 
 	// The caller may have loaded this account before waiting for the guard. Another round
 	// can rotate its refresh token while we wait, so read the current value under the lock.
 	var current data.Account
 	if err := db.Select("id", "smiles_refresh_token").First(&current, "id = ?", account.ID).Error; err != nil {
-		return fmt.Errorf("smilessync: reloading session: %w", err)
+		return 0, fmt.Errorf("smilessync: reloading session: %w", err)
 	}
 	refreshToken := deref(current.SmilesRefreshToken)
 	if refreshToken == "" {
 		// Not connected: nothing to read. Left pending for the connect flow to fill.
-		return recordPending(db, state)
+		if err := recordPending(db, state); err != nil {
+			return 0, err
+		}
+		if backfillFrom != nil {
+			return 0, ErrNotConnected
+		}
+		return 0, nil
 	}
 
 	session, err := reader.Refresh(ctx, refreshToken)
@@ -75,61 +111,79 @@ func SyncAccount(ctx context.Context, db *gorm.DB, reader Reader, guard *Session
 			// back to the password would be how an account gets locked.
 			detail := "a sessão da Smiles não é mais aceita; conecte a conta de novo para receber um código"
 			if markErr := MarkNeedsMFA(db, account.ID, detail); markErr != nil {
-				return markErr
+				return 0, markErr
 			}
-			return err
+			return 0, err
 		}
-		return recordFailure(db, state, err)
+		return 0, recordFailure(db, state, err)
 	}
 
 	// Store before using: the token we just spent is already refused, so a round that reads
 	// first and crashes leaves the account locked out of the next one.
 	if err := storeSession(db, account.ID, session.RefreshToken); err != nil {
-		return fmt.Errorf("smilessync: storing the rotated session: %w", err)
+		return 0, fmt.Errorf("smilessync: storing the rotated session: %w", err)
 	}
 
 	balance, err := reader.Balance(ctx, session)
 	if err != nil {
-		return recordFailure(db, state, err)
+		return 0, recordFailure(db, state, err)
 	}
 
 	// A good balance read is worth keeping on its own: it is the number the panel compares
 	// against, and it is trustworthy even on a round where the statement is not pulled.
 	if err := setRealBalance(db, account.ID, balance.Miles, now); err != nil {
-		return fmt.Errorf("smilessync: writing real balance: %w", err)
+		return 0, fmt.Errorf("smilessync: writing real balance: %w", err)
 	}
 
 	// An account that does not track its statement stops here: its balance is all a round is for.
 	if !account.TracksStatement {
-		return recordBalanceOnly(db, state, now)
+		return 0, recordBalanceOnly(db, state, now)
 	}
 
-	if state.LastBalanceMiles != nil && *state.LastBalanceMiles == balance.Miles {
-		return recordUnchanged(db, state, balance.Miles, now)
+	if backfillFrom == nil && state.LastBalanceMiles != nil && *state.LastBalanceMiles == balance.Miles {
+		return 0, recordUnchanged(db, state, balance.Miles, now)
 	}
 
 	from := windowStart(now)
+	if backfillFrom != nil {
+		from = *backfillFrom
+	}
 	movements, err := reader.Statement(ctx, session, from, now)
 	if err != nil {
-		return recordFailure(db, state, err)
+		return 0, recordFailure(db, state, err)
 	}
 
 	// Read the balance again: if miles moved while the statement was being pulled, what we
 	// hold is a torn read. Postpone without storing - the next tick starts clean.
 	after, err := reader.Balance(ctx, session)
 	if err != nil {
-		return recordFailure(db, state, err)
+		return 0, recordFailure(db, state, err)
 	}
 	if after.Miles != balance.Miles {
-		return recordPostponed(db, state)
+		if err := recordPostponed(db, state); err != nil {
+			return 0, err
+		}
+		if backfillFrom != nil {
+			return 0, ErrBalanceMoved
+		}
+		return 0, nil
 	}
 
 	lines := toStatementLines(account.ID, movements)
+	if backfillFrom != nil {
+		stored, err := countLinesFrom(db, account.ID, from)
+		if err != nil {
+			return 0, fmt.Errorf("smilessync: counting the stored lines: %w", err)
+		}
+		if int64(len(lines)) < stored {
+			return 0, fmt.Errorf("%w: %d read, %d stored", ErrShortStatement, len(lines), stored)
+		}
+	}
 	fillDayBalances(lines, balance.Miles)
 	if err := data.ReplaceSmilesStatementWindow(db, account.ID, from, lines); err != nil {
-		return recordFailure(db, state, fmt.Errorf("replacing the window: %w", err))
+		return 0, recordFailure(db, state, fmt.Errorf("replacing the window: %w", err))
 	}
-	return recordSynced(db, state, balance.Miles, now)
+	return len(lines), recordSynced(db, state, balance.Miles, now)
 }
 
 // Disconnect forgets an account's session and its stored window, leaving it as it was before

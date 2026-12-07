@@ -37,6 +37,8 @@ func RegisterSmilesStatementRoutes(r chi.Router, db *gorm.DB, connect *handlers.
 		// issuance, plus the manual-link override (edit mode) and a CSV export.
 		r.Get("/entries", h.SmilesStatementEntries)
 		r.Get("/export", h.ExportSmilesStatement)
+		// Rewrites months of stored history on demand: dev only.
+		r.With(middleware.RequireDev()).Post("/backfill", connect.BackfillSmilesStatement)
 		r.Post("/links", h.LinkStatementBooking)
 		r.Delete("/links", h.UnlinkStatementBooking)
 		// The miles-in side: purchases and accruals link to a batch (lote).

@@ -10,6 +10,7 @@ import { getAccountSchema, type Account } from "@/schemas/account"
 import { getStatementEntriesAction } from "@/actions/statement"
 import type { SyncedProgram } from "@/schemas/inventory"
 import { AccountStatementView } from "@/components/accounts/account-statement-view"
+import { SmilesBackfillButton } from "@/components/accounts/smiles-backfill-button"
 
 export const metadata: Metadata = {
   title: "Extrato da conta",
@@ -57,7 +58,7 @@ export default async function AccountStatementPage({
 }: {
   params: Promise<{ id: string }>
 }) {
-  await requireAdmin()
+  const user = await requireAdmin()
   const { id } = await params
 
   const account = await fetchAccount(id)
@@ -88,13 +89,14 @@ export default async function AccountStatementPage({
 
   return (
     <div className="mx-auto flex w-full max-w-4xl flex-col gap-4 px-4 py-6">
-      <div>
-        <Button asChild variant="ghost" size="sm" className="mb-2 -ml-2 text-slate-500">
+      <div className="mb-2 flex items-center justify-between gap-2">
+        <Button asChild variant="ghost" size="sm" className="-ml-2 text-slate-500">
           <Link href="/dashboard/accounts">
             <ArrowLeft className="mr-1 h-4 w-4" />
             Contas
           </Link>
         </Button>
+        {syncedProgram === "smiles" && user?.role === "dev" && <SmilesBackfillButton accountId={id} />}
       </div>
 
       {"error" in result ? (
