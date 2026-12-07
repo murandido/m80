@@ -2,6 +2,7 @@
 
 import { useMemo, useState } from "react"
 import { ArrowUpDown, Check, ListFilter, Search } from "lucide-react"
+import { toast } from "sonner"
 import { Button } from "@/components/ui/button"
 import {
   DropdownMenu,
@@ -88,6 +89,18 @@ const SORT_LABELS: Record<ClientSortOrder, string> = {
 
 // A coloured dot after the name: red when something is still to come in, green when
 // everything is paid. The amount is in the tooltip so the operator never has to click.
+// Clicking a red dot copies the message the operator sends the client, so the amount never
+// has to be retyped. The asterisks are WhatsApp's bold.
+async function copyOwedMessage(owedCents: number) {
+  const message = `*Segue o saldo de emissões pendentes até o momento: ${formatCurrencyBRL(owedCents)}*`
+  try {
+    await navigator.clipboard.writeText(message)
+    toast.success("Mensagem de cobrança copiada.")
+  } catch {
+    toast.error("Não foi possível copiar para a área de transferência.")
+  }
+}
+
 function DebtDot({ owedCents }: { owedCents: number }) {
   const owing = owedCents > 0
   return (
@@ -98,14 +111,26 @@ function DebtDot({ owedCents }: { owedCents: number }) {
           aria-label={
             owing ? "Cliente com saldo devedor" : "Cliente sem saldo devedor"
           }
+          // The dot sits inside the option's button: stopping the click keeps copying from
+          // also ticking the client.
+          onClick={
+            owing
+              ? (event) => {
+                  event.stopPropagation()
+                  void copyOwedMessage(owedCents)
+                }
+              : undefined
+          }
           className={cn(
             "h-2.5 w-2.5 shrink-0 rounded-full",
-            owing ? "bg-red-500" : "bg-emerald-500",
+            owing ? "cursor-copy bg-red-500" : "bg-emerald-500",
           )}
         />
       </TooltipTrigger>
       <TooltipContent side="right">
-        {owing ? `Deve ${formatCurrencyBRL(owedCents)}` : "Tudo pago"}
+        {owing
+          ? `Deve ${formatCurrencyBRL(owedCents)} · clique para copiar a cobrança`
+          : "Tudo pago"}
       </TooltipContent>
     </Tooltip>
   )
