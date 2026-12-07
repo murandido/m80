@@ -1,10 +1,26 @@
 "use client"
 
 import { useMemo, useState } from "react"
-import { Check, ListFilter, Search } from "lucide-react"
+import { ArrowUpDown, Check, ListFilter, Search } from "lucide-react"
 import { Button } from "@/components/ui/button"
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu"
 import { Input } from "@/components/ui/input"
-import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover"
+import {
+  Popover,
+  PopoverContent,
+  PopoverTrigger,
+} from "@/components/ui/popover"
+import {
+  Tooltip,
+  TooltipContent,
+  TooltipTrigger,
+} from "@/components/ui/tooltip"
+import { formatCurrencyBRL } from "@/lib/currency"
 import { NO_CLIENT } from "@/app/dashboard/sales/period-params"
 import { useComboboxNavigation } from "@/hooks/use-combobox-navigation"
 import { normalizeSearch } from "@/lib/search"
@@ -40,7 +56,9 @@ function FilterTrigger({ active, label, name, ...props }: FilterTriggerProps) {
       aria-label={`Filtrar por ${name}`}
       className={cn(
         "inline-flex h-5 w-5 items-center justify-center rounded-sm transition-colors",
-        active ? "bg-slate-300 text-slate-700" : "text-slate-300 hover:text-slate-500",
+        active
+          ? "bg-slate-300 text-slate-700"
+          : "text-slate-300 hover:text-slate-500",
       )}
       {...props}
     >
@@ -56,6 +74,41 @@ interface ClientColumnFilterProps {
   value: string[]
   onChange: (clientIds: string[]) => void
   label?: string
+  // What each client owes, by client id. Null (could not be read) draws no dots. A client
+  // missing from the map has no sale, so nothing is owed.
+  owedCents: Record<string, number> | null
+}
+
+type ClientSortOrder = "alphabetical" | "debtors"
+
+const SORT_LABELS: Record<ClientSortOrder, string> = {
+  alphabetical: "Ordem alfabética",
+  debtors: "Devedores primeiro",
+}
+
+// A coloured dot after the name: red when something is still to come in, green when
+// everything is paid. The amount is in the tooltip so the operator never has to click.
+function DebtDot({ owedCents }: { owedCents: number }) {
+  const owing = owedCents > 0
+  return (
+    <Tooltip>
+      <TooltipTrigger asChild>
+        <span
+          role="img"
+          aria-label={
+            owing ? "Cliente com saldo devedor" : "Cliente sem saldo devedor"
+          }
+          className={cn(
+            "h-2.5 w-2.5 shrink-0 rounded-full",
+            owing ? "bg-red-500" : "bg-emerald-500",
+          )}
+        />
+      </TooltipTrigger>
+      <TooltipContent side="right">
+        {owing ? `Deve ${formatCurrencyBRL(owedCents)}` : "Tudo pago"}
+      </TooltipContent>
+    </Tooltip>
+  )
 }
 
 function matchesClient(client: Client, query: string): boolean {
@@ -72,26 +125,56 @@ const NO_CLIENT_LABEL = "Sem cliente registrado"
 // Several clients at once, plus the sales nobody was linked to - the pile an operator goes
 // through to link them. The popover stays open while picking, like AgencyMultiCombobox:
 // closing after every tick would make choosing three clients three trips.
-export function ClientColumnFilter({ clients, value, onChange, label }: ClientColumnFilterProps) {
+export function ClientColumnFilter({
+  clients,
+  value,
+  onChange,
+  label,
+  owedCents,
+}: ClientColumnFilterProps) {
   const [open, setOpen] = useState(false)
   const [query, setQuery] = useState("")
+  const [sortOrder, setSortOrder] = useState<ClientSortOrder>("alphabetical")
 
   // "Sem cliente registrado" sits first and is searchable by its own words, so typing
   // "sem" finds it the same way a name is found.
   const options = useMemo(() => {
     const noClient = matchesClient({ name: NO_CLIENT_LABEL } as Client, query)
-      ? [{ id: NO_CLIENT, name: NO_CLIENT_LABEL, phone: null as string | null }]
+      ? [
+          {
+            id: NO_CLIENT,
+            name: NO_CLIENT_LABEL,
+            phone: null as string | null,
+            owed: null as number | null,
+          },
+        ]
       : []
     return [
       ...noClient,
       ...clients
         .filter((c) => matchesClient(c, query))
-        .map((c) => ({ id: c.id, name: c.name, phone: c.phone ?? null })),
+        .map((c) => ({
+          id: c.id,
+          name: c.name,
+          phone: c.phone ?? null,
+          owed: owedCents ? (owedCents[c.id] ?? 0) : null,
+        }))
+        .sort((a, b) => {
+          // Debtors first, biggest debt on top; ties (and everyone else) fall back to the
+          // alphabetical order, so the list never shuffles between equal debts.
+          if (sortOrder === "debtors" && a.owed !== null && b.owed !== null) {
+            const byDebt = Math.max(b.owed, 0) - Math.max(a.owed, 0)
+            if (byDebt !== 0) return byDebt
+          }
+          return a.name.localeCompare(b.name, "pt-BR")
+        }),
     ]
-  }, [clients, query])
+  }, [clients, query, owedCents, sortOrder])
 
   function toggle(id: string) {
-    onChange(value.includes(id) ? value.filter((v) => v !== id) : [...value, id])
+    onChange(
+      value.includes(id) ? value.filter((v) => v !== id) : [...value, id],
+    )
   }
 
   const { activeIndex, listRef, handleKeyDown } = useComboboxNavigation({
@@ -115,16 +198,51 @@ export function ClientColumnFilter({ clients, value, onChange, label }: ClientCo
         <FilterTrigger active={value.length > 0} label={label} name="cliente" />
       </PopoverTrigger>
       <PopoverContent className="w-72 p-2" align="center">
-        <div className="relative mb-2">
-          <Search className="text-muted-foreground pointer-events-none absolute top-1/2 left-2 h-4 w-4 -translate-y-1/2" />
-          <Input
-            autoFocus
-            value={query}
-            onChange={(e) => setQuery(e.target.value)}
-            onKeyDown={handleKeyDown}
-            placeholder="Nome ou telefone"
-            className="pl-8"
-          />
+        <div className="mb-2 flex items-center gap-1.5">
+          <div className="relative flex-1">
+            <Search className="text-muted-foreground pointer-events-none absolute top-1/2 left-2 h-4 w-4 -translate-y-1/2" />
+            <Input
+              autoFocus
+              value={query}
+              onChange={(e) => setQuery(e.target.value)}
+              onKeyDown={handleKeyDown}
+              placeholder="Nome ou telefone"
+              className="pl-8"
+            />
+          </div>
+          <DropdownMenu>
+            <DropdownMenuTrigger asChild>
+              <Button
+                type="button"
+                variant="outline"
+                size="icon"
+                aria-label="Ordenar clientes"
+                title={`Ordenar: ${SORT_LABELS[sortOrder]}`}
+                className={cn(
+                  sortOrder !== "alphabetical" &&
+                    "border-slate-400 bg-slate-100",
+                )}
+              >
+                <ArrowUpDown className="h-4 w-4" />
+              </Button>
+            </DropdownMenuTrigger>
+            <DropdownMenuContent align="end">
+              {(Object.keys(SORT_LABELS) as ClientSortOrder[])
+                // Without balances there is no debtor to put first.
+                .filter(
+                  (order) => order === "alphabetical" || owedCents !== null,
+                )
+                .map((order) => (
+                  <DropdownMenuItem
+                    key={order}
+                    onSelect={() => setSortOrder(order)}
+                  >
+                    <span className="flex-1">{SORT_LABELS[order]}</span>
+                    {sortOrder === order && <Check className="h-4 w-4" />}
+                  </DropdownMenuItem>
+                ))}
+            </DropdownMenuContent>
+          </DropdownMenu>
         </div>
         <div ref={listRef} className="max-h-64 overflow-y-auto">
           {options.length === 0 && (
@@ -150,7 +268,9 @@ export function ClientColumnFilter({ clients, value, onChange, label }: ClientCo
                 <span
                   className={cn(
                     "flex h-4 w-4 shrink-0 items-center justify-center rounded-sm border",
-                    checked ? "border-slate-800 bg-slate-800 text-slate-50" : "border-slate-300",
+                    checked
+                      ? "border-slate-800 bg-slate-800 text-slate-50"
+                      : "border-slate-300",
                   )}
                 >
                   {checked && <Check className="h-3 w-3" />}
@@ -158,9 +278,12 @@ export function ClientColumnFilter({ clients, value, onChange, label }: ClientCo
                 <span className="flex min-w-0 flex-1 flex-col">
                   <span className="truncate">{option.name}</span>
                   {option.phone && (
-                    <span className="text-muted-foreground truncate text-xs">{option.phone}</span>
+                    <span className="text-muted-foreground truncate text-xs">
+                      {option.phone}
+                    </span>
                   )}
                 </span>
+                {option.owed !== null && <DebtDot owedCents={option.owed} />}
               </button>
             )
           })}
@@ -193,7 +316,11 @@ interface StatusColumnFilterProps {
   label?: string
 }
 
-export function StatusColumnFilter({ value, onChange, label }: StatusColumnFilterProps) {
+export function StatusColumnFilter({
+  value,
+  onChange,
+  label,
+}: StatusColumnFilterProps) {
   const [open, setOpen] = useState(false)
 
   return (
