@@ -8,7 +8,7 @@ import { canAccess } from "@/lib/navigation"
 import { getSessionUser } from "@/lib/session"
 import { readStickyFilters, stickySearchParams } from "@/lib/sticky-filters"
 import { Button } from "@/components/ui/button"
-import { getClientPaymentsSchema } from "@/schemas/sale"
+import { getClientBalancesSchema, getClientPaymentsSchema } from "@/schemas/sale"
 import { getClientsSchema, type Client } from "@/schemas/client"
 import { getAgenciesSchema, type Agency } from "@/schemas/agency"
 import { SalesViewToggle } from "@/components/sales/sales-view-toggle"
@@ -71,7 +71,7 @@ export default async function SalesClientsPage({
 
   // The sales themselves are not fetched here: the table asks for the window on screen as
   // it scrolls (GET /sales/page), which is what lets "every issuance" be the default.
-  const [user, clients, agencies, clientCreditCents] = await Promise.all([
+  const [user, clients, agencies, clientCreditCents, clientBalances] = await Promise.all([
     getSessionUser(),
     fetchList<Client>(`${api}/clients`, getClientsSchema.response, authHeader),
     fetchList<Agency>(
@@ -80,6 +80,7 @@ export default async function SalesClientsPage({
       authHeader,
     ),
     filteredClientId ? fetchClientCredit(api, filteredClientId, authHeader) : null,
+    fetchClientOwedCents(api, filters.agency_id, authHeader),
   ])
 
   const viewerIsDev = user?.role === "dev"
@@ -178,6 +179,7 @@ export default async function SalesClientsPage({
           agencyId={effectiveFilters.agency_id}
           clientFilter={filters.client_ids}
           clientCreditCents={clientCreditCents}
+          clientOwedCents={clientBalances}
           dateFrom={period.date_from}
           dateTo={period.date_to}
           paidFilter={filters.paid}
@@ -187,6 +189,22 @@ export default async function SalesClientsPage({
       </div>
     </div>
   )
+}
+
+// What each client owes, by client id, for the debt dots in the client filter. Null when it
+// could not be read - the filter then draws no dots rather than green ones nobody checked.
+async function fetchClientOwedCents(
+  api: string,
+  agencyId: string,
+  authHeader: Record<string, string>,
+): Promise<Record<string, number> | null> {
+  const balances = await fetchList<{ client_id: string; owed_cents: number }>(
+    `${api}/sales/clients/balances${agencyId ? `?agency_id=${encodeURIComponent(agencyId)}` : ""}`,
+    getClientBalancesSchema.response,
+    authHeader,
+  )
+  if (!balances) return null
+  return Object.fromEntries(balances.map((b) => [b.client_id, b.owed_cents]))
 }
 
 // The client's credit, or null when it could not be read - the total row then shows the

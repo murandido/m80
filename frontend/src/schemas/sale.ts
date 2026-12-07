@@ -209,6 +209,17 @@ export const getSalesPageSchema = {
   }),
 }
 
+// What every client owes (GET /sales/clients/balances), for the dots in the clients filter.
+export const getClientBalancesSchema = {
+  response: z.object({
+    success: z.boolean(),
+    message: z.string(),
+    data: z
+      .array(z.object({ client_id: z.string(), owed_cents: z.number() }))
+      .nullish(),
+  }),
+}
+
 export const updateSaleSchema = {
   // client_id is nullable rather than optional-only: an explicit null is what unlinks the
   // client, and the backend tells the two apart by key presence.

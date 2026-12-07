@@ -25,6 +25,9 @@ func RegisterSaleRoutes(r chi.Router, db *gorm.DB, broker *events.Broker) {
 		// export filtered sales as an .xlsx spreadsheet
 		r.Get("/export", saleHandler.GetSalesExport)
 
+		// what every client owes, for the debt dots in the clients filter
+		r.Get("/clients/balances", saleHandler.GetClientBalances)
+
 		// the payment statement sent to a client, with the clients view's filters
 		r.Get("/clients/report", saleHandler.GetClientReportPDF)
 

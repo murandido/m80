@@ -64,6 +64,9 @@ interface SalesClientsTableProps {
   paidFilter: string
   // The filtered client's credit, when exactly one client is filtered and it could be read.
   clientCreditCents: number | null
+  // What each client owes over their whole history, by client id; null when unreadable.
+  // Only the client filter's dots use it, so it ignores the period on screen.
+  clientOwedCents: Record<string, number> | null
   // The period on screen, which the history across clients is narrowed to.
   dateFrom: string
   dateTo: string
@@ -131,6 +134,7 @@ export function SalesClientsTable({
   clientFilter,
   paidFilter,
   clientCreditCents,
+  clientOwedCents,
   dateFrom,
   dateTo,
   agencies,
@@ -674,6 +678,7 @@ export function SalesClientsTable({
         <ClientColumnFilter
           label="Cliente"
           clients={clientOptions}
+          owedCents={clientOwedCents}
           value={selectedClientIds}
           onChange={(ids) => setFilter("client_ids", serializeClientIds(ids))}
         />
@@ -707,6 +712,7 @@ export function SalesClientsTable({
             Cliente
             <ClientColumnFilter
               clients={clientOptions}
+              owedCents={clientOwedCents}
               value={selectedClientIds}
               onChange={(ids) => setFilter("client_ids", serializeClientIds(ids))}
             />

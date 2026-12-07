@@ -279,6 +279,21 @@ type SalePageResponse struct {
 	OwedCents int `json:"owed_cents"`
 }
 
+// ClientBalanceResponse is what one client owes the agency over every sale of theirs.
+type ClientBalanceResponse struct {
+	ClientID string `json:"client_id"`
+	// OwedCents is the sum of the sales' balances: positive is money still to come in,
+	// zero or negative means the client is settled (or is owed a refund).
+	OwedCents int `json:"owed_cents"`
+}
+
+// ClientBalanceListResponse wraps the per-client balances in the standard envelope.
+type ClientBalanceListResponse struct {
+	Success bool                    `json:"success" example:"true"`
+	Message string                  `json:"message" example:"Saldos listados com sucesso"`
+	Data    []ClientBalanceResponse `json:"data"`
+}
+
 // SalePageSingleResponse wraps a window of sales in the standard envelope.
 type SalePageSingleResponse struct {
 	Success bool             `json:"success" example:"true"`
