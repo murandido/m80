@@ -123,7 +123,7 @@ function DebtDot({ owedCents }: { owedCents: number }) {
           }
           className={cn(
             "h-2.5 w-2.5 shrink-0 rounded-full",
-            owing ? "cursor-pointer bg-red-500" : "bg-emerald-500",
+            owing ? "cursor-copy bg-red-500" : "bg-emerald-500",
           )}
         />
       </TooltipTrigger>
