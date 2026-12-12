@@ -51,6 +51,12 @@ func upsertState(db *gorm.DB, state *data.AzulSyncState) error {
 	}).Create(state).Error
 }
 
+// LoginRetryDelay is how long after a connect interrupted by something outside the account (the
+// edge refusing automated logins, a full queue, the service down) the loop may try it again. An
+// edge refusal lasts tens of minutes to hours, so retrying sooner only spends attempts it would
+// refuse anyway.
+const LoginRetryDelay = time.Hour
+
 // MarkConnected records that an account was just connected (its customerKey stored). It leaves
 // the state pending with the failure counter cleared, so the next ticker pass runs the first
 // real round. Used by the connect endpoint after a successful login.
@@ -61,6 +67,7 @@ func MarkConnected(db *gorm.DB, accountID string) error {
 	}
 	state.State = data.AzulSyncPending
 	state.ConsecutiveFailures = 0
+	state.LoginRetryAt = nil
 	detail := "conta conectada; aguardando a primeira sincronização"
 	state.Detail = &detail
 	return upsertState(db, state)
@@ -76,6 +83,9 @@ func MarkLoginFailure(db *gorm.DB, accountID string, cause error) error {
 		return err
 	}
 	message := ConnectFailureMessage(cause)
+	// The password itself was refused: an automatic retry would only push the account toward an
+	// Azul lock, so whatever retry an earlier edge block scheduled is dropped.
+	state.LoginRetryAt = nil
 	if state.State == data.AzulSyncNeedsReconnect {
 		// Still parked: the old key is dead, so flipping to error would put the account back in
 		// the ticker to fail on every round. It stays put until a login succeeds, and the reason
@@ -108,6 +118,16 @@ func MarkConnectInterrupted(db *gorm.DB, accountID string, cause error) error {
 		message = "Não reconectou: " + message
 	}
 	state.Detail = &message
+	// Nothing here was about the password, so the loop tries again on its own (see
+	// Loop.retryInterruptedLogin). A login switched off in this environment is the exception:
+	// retrying it can only fail the same way.
+	var loginErr *promotion.AzulLoginError
+	if errors.As(cause, &loginErr) && loginErr.Reason == promotion.AzulLoginReasonDisabled {
+		state.LoginRetryAt = nil
+	} else {
+		retryAt := time.Now().Add(LoginRetryDelay)
+		state.LoginRetryAt = &retryAt
+	}
 	return upsertState(db, state)
 }
 
@@ -128,7 +148,7 @@ func ConnectFailureMessage(err error) string {
 	case promotion.AzulLoginReasonRejected:
 		return "A Azul recusou o login desta conta. Confira o CPF e a senha cadastrados."
 	case promotion.AzulLoginReasonBlocked:
-		return "A Azul está barrando logins automáticos agora. Não é a senha: tente de novo em uns 15 minutos."
+		return "A Azul está barrando logins automáticos agora. Não é a senha: o M80 tenta de novo sozinho em até 1 hora."
 	case promotion.AzulLoginReasonBusy:
 		return "Há muitos logins na fila agora. Tente de novo em alguns minutos."
 	case promotion.AzulLoginReasonDisabled:

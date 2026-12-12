@@ -49,6 +49,12 @@ type AzulSyncState struct {
 	// balance mismatch was seen). Nothing parses it.
 	Detail *string `gorm:"column:detail" json:"detail"`
 
+	// LoginRetryAt is when the sync loop may try this account's login again on its own. Set only
+	// after a connect failed for a reason outside the account (edge block, full queue, service
+	// down); cleared by a successful connect and by a refused password, which must never be
+	// retried automatically. Nil means no retry is due. See migration 99.
+	LoginRetryAt *time.Time `gorm:"column:login_retry_at" json:"login_retry_at"`
+
 	UpdatedAt time.Time `gorm:"column:updated_at" json:"updated_at"`
 }
 

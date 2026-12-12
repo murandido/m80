@@ -21,6 +21,11 @@ const (
 	// betweenAccounts is a small pause between accounts in a pass, to be gentle on the edge the
 	// collector shares with the promo service rather than firing every account back to back.
 	betweenAccounts = 3 * time.Second
+	// autoLoginGap is the least time between two logins the loop starts on its own to retry an
+	// interrupted connect. Every account logs in through the same login service, so a batch of
+	// accounts that the edge refused must not all retry together: one every half hour drains them
+	// without being how the next refusal starts.
+	autoLoginGap = 30 * time.Minute
 )
 
 // Loop polls the connected Azul accounts on a ticker, one pass at a time, and reconciles each.
@@ -38,6 +43,10 @@ type Loop struct {
 	// backoff is the extra wait after a pass hit the edge (403/429); it grows each time and
 	// resets to zero on a clean pass.
 	backoff time.Duration
+	// nextAutoLogin is the earliest moment the loop may start another automatic login retry
+	// (autoLoginGap after the last one). Process-local: a restart only makes the first retry
+	// come a little sooner.
+	nextAutoLogin time.Time
 }
 
 // ConnectStarter is the slice of Connector the loop needs; an interface so the loop tests can count
@@ -82,6 +91,9 @@ func (l *Loop) Run(ctx context.Context) {
 // pass. A pass that the edge blocks stops early and returns a growing backoff; a clean pass
 // returns the plain interval.
 func (l *Loop) runPass(ctx context.Context) time.Duration {
+	// Before the reads, so a pass the edge cuts short still gives the retry its turn.
+	l.retryInterruptedLogin(ctx)
+
 	accounts, err := eligibleAccounts(l.db)
 	if err != nil {
 		l.log.Error("azulsync: listing accounts", "err", err)
@@ -127,6 +139,66 @@ func (l *Loop) reconnect(ctx context.Context, accountID string) {
 		return
 	}
 	l.log.Info("azulsync: customerKey refused; reconnecting once with the stored password", "account_id", accountID)
+}
+
+// retryInterruptedLogin starts the login of at most one account whose last connect failed for a
+// reason outside the account (MarkConnectInterrupted scheduled it), the one waiting longest. Such
+// a failure says nothing about the password, so leaving the account parked until someone clicks
+// Reconectar is what used to leave accounts stuck for days behind a passing edge block. If the
+// retry is refused again, the connector schedules the next one; if the password is refused, the
+// retry is dropped for good.
+func (l *Loop) retryInterruptedLogin(ctx context.Context) {
+	if l.connector == nil || l.now().Before(l.nextAutoLogin) {
+		return
+	}
+	account, ok, err := nextLoginRetry(l.db, l.now())
+	if err != nil {
+		l.log.Error("azulsync: listing interrupted logins", "err", err)
+		return
+	}
+	if !ok {
+		return
+	}
+	err = l.connector.Start(ctx, account.ID)
+	switch {
+	case err == nil:
+		l.nextAutoLogin = l.now().Add(autoLoginGap)
+		l.log.Info("azulsync: retrying an interrupted login", "account_id", account.ID)
+	case errors.Is(err, ErrAlreadyConnecting):
+		// Someone is already logging it in; that login records its own outcome.
+	case errors.Is(err, ErrMissingCredentials), errors.Is(err, ErrAccountNotFound):
+		// Nothing to retry with: drop the schedule so the account is not picked every pass.
+		if clearErr := clearLoginRetry(l.db, account.ID); clearErr != nil {
+			l.log.Error("azulsync: clearing a login retry", "account_id", account.ID, "err", clearErr)
+		}
+	default:
+		l.log.Warn("azulsync: could not start a login retry", "account_id", account.ID, "err", err)
+	}
+}
+
+// nextLoginRetry is the account whose automatic login retry has been due the longest. Accounts
+// without stored credentials are skipped; Start would refuse them anyway.
+func nextLoginRetry(db *gorm.DB, now time.Time) (data.Account, bool, error) {
+	var accounts []data.Account
+	err := db.
+		Joins("JOIN azul_sync_state s ON s.account_id = accounts.id").
+		Where("s.login_retry_at IS NOT NULL AND s.login_retry_at <= ?", now).
+		Where("accounts.login IS NOT NULL AND accounts.login <> ''").
+		Where("accounts.password IS NOT NULL AND accounts.password <> ''").
+		Order("s.login_retry_at").
+		Limit(1).
+		Find(&accounts).Error
+	if err != nil || len(accounts) == 0 {
+		return data.Account{}, false, err
+	}
+	return accounts[0], true, nil
+}
+
+// clearLoginRetry drops an account's scheduled automatic login retry.
+func clearLoginRetry(db *gorm.DB, accountID string) error {
+	return db.Model(&data.AzulSyncState{}).
+		Where("account_id = ?", accountID).
+		Update("login_retry_at", nil).Error
 }
 
 // sleep waits d, or returns early if the context is cancelled.
