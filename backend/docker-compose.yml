@@ -197,7 +197,7 @@ services:
       # login for the cooldown. See backend/carriers/azul-login-service/CLAUDE.md.
       - AZUL_LOGIN_WINDOW_SECONDS=${AZUL_LOGIN_WINDOW_SECONDS_DEV:-600}
       - AZUL_LOGIN_WINDOW_MAX=${AZUL_LOGIN_WINDOW_MAX_DEV:-3}
-      - AZUL_LOGIN_BLOCK_COOLDOWN_SECONDS=${AZUL_LOGIN_BLOCK_COOLDOWN_SECONDS_DEV:-900}
+      - AZUL_LOGIN_BLOCK_COOLDOWN_SECONDS=${AZUL_LOGIN_BLOCK_COOLDOWN_SECONDS_DEV:-600}
       - AZUL_LOGIN_QUEUE_TIMEOUT_SECONDS=${AZUL_LOGIN_QUEUE_TIMEOUT_SECONDS_DEV:-1500}
       # Off by default here: every environment ships the same seasoned device, and a
       # login from a home IP spends (and can mark) the device production depends on.
@@ -568,7 +568,7 @@ services:
       # login for the cooldown. See backend/carriers/azul-login-service/CLAUDE.md.
       - AZUL_LOGIN_WINDOW_SECONDS=${AZUL_LOGIN_WINDOW_SECONDS_PROD:-600}
       - AZUL_LOGIN_WINDOW_MAX=${AZUL_LOGIN_WINDOW_MAX_PROD:-3}
-      - AZUL_LOGIN_BLOCK_COOLDOWN_SECONDS=${AZUL_LOGIN_BLOCK_COOLDOWN_SECONDS_PROD:-900}
+      - AZUL_LOGIN_BLOCK_COOLDOWN_SECONDS=${AZUL_LOGIN_BLOCK_COOLDOWN_SECONDS_PROD:-600}
       - AZUL_LOGIN_QUEUE_TIMEOUT_SECONDS=${AZUL_LOGIN_QUEUE_TIMEOUT_SECONDS_PROD:-1500}
       # The ca-mode VPS reuses this profile: its .env sets AZUL_LOGIN_DISABLED_PROD=1 so
       # anonymised passwords do not spend the device production depends on.
