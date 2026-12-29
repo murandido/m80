@@ -83,6 +83,38 @@ func TestRefundClientCredit_TakesItOffTheCreditOnly(t *testing.T) {
 	})
 }
 
+// Money handed back is gone: a ticket linked to the client afterwards is owed in full, and
+// undoing the refund makes the money cover it.
+func TestRefundClientCredit_DoesNotPayTheNextSale(t *testing.T) {
+	runInTx(t, func(tx *gorm.DB) {
+		client, cancelled := seedClientWithCancelledCredit(t, tx, 121_234)
+		refund := refundOf(t, tx, client, &cancelled.ID, 121_234)
+
+		next := seedClientSale(t, tx, client.ID, 129_699, time.Now())
+		if _, err := rebalanceClient(tx, client.ID); err != nil {
+			t.Fatalf("rebalancing: %v", err)
+		}
+		if got := paidCentsOf(t, tx, next.ID); got != 0 {
+			t.Errorf("paid on the new sale = %d, want 0: the credit was handed back", got)
+		}
+		if credit := creditOf(t, tx, client.ID); credit != 0 {
+			t.Errorf("credit = %d, want 0", credit)
+		}
+
+		actor := createUser(t, tx, "Desfaz "+uuid.New().String()[:8])
+		saleIDs, credit, err := sale.UndoClientRefund(tx, refund.ID, actor.ID)
+		if err != nil || credit != 0 {
+			t.Fatalf("undo: credit %d err %v, want 0", credit, err)
+		}
+		if len(saleIDs) != 1 || saleIDs[0] != next.ID {
+			t.Errorf("sales changed by the undo = %v, want only %s", saleIDs, next.ID)
+		}
+		if got := paidCentsOf(t, tx, next.ID); got != 121_234 {
+			t.Errorf("paid on the new sale after the undo = %d, want 121234", got)
+		}
+	})
+}
+
 // The money handed back has to come out of the credit the client has.
 func TestRefundClientCredit_RefusesMoreThanTheCredit(t *testing.T) {
 	runInTx(t, func(tx *gorm.DB) {

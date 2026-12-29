@@ -4,6 +4,7 @@ import (
 	"maps"
 	"slices"
 	"testing"
+	"time"
 
 	"github.com/murandido/m-80-backend/internal/data"
 )
@@ -48,13 +49,19 @@ func TestPlanSpread(t *testing.T) {
 	t.Parallel()
 
 	cheaper := surplusSale{ID: "cheaper", Cents: 6990}
-	payment := data.ClientPayment{ID: "payment", AmountCents: 10000}
+	refundedAt := time.Date(2026, 12, 29, 12, 0, 0, 0, time.UTC)
+	payment := data.ClientPayment{ID: "payment", AmountCents: 10000, CreatedAt: refundedAt.Add(-time.Hour)}
+	later := data.ClientPayment{ID: "later", AmountCents: 4000, CreatedAt: refundedAt.Add(time.Hour)}
+	refund := func(cents int) []data.ClientRefund {
+		return []data.ClientRefund{{AmountCents: cents, CreatedAt: refundedAt}}
+	}
 
 	cases := []struct {
 		name      string
 		open      []openSale
 		surpluses []surplusSale
 		payments  []data.ClientPayment
+		refunds   []data.ClientRefund
 		want      map[spreadKey]int
 	}{
 		{
@@ -94,12 +101,39 @@ func TestPlanSpread(t *testing.T) {
 				{clientPaymentID: "payment", saleID: "second"}: 5000,
 			},
 		},
+		{
+			name:      "a surplus handed back covers nothing",
+			open:      []openSale{{ID: "new", Balance: 8000}},
+			surpluses: []surplusSale{cheaper},
+			refunds:   refund(6990),
+			want: map[spreadKey]int{
+				{creditFromSaleID: "cheaper", saleID: "cheaper"}: -6990,
+			},
+		},
+		{
+			name:     "a refund leaves the sale its payment already covered alone",
+			open:     []openSale{{ID: "covered", Balance: 7000}, {ID: "new", Balance: 8000}},
+			payments: []data.ClientPayment{payment},
+			refunds:  refund(3000),
+			want: map[spreadKey]int{
+				{clientPaymentID: "payment", saleID: "covered"}: 7000,
+			},
+		},
+		{
+			name:     "a payment typed after the refund is spent whole",
+			open:     []openSale{{ID: "new", Balance: 8000}},
+			payments: []data.ClientPayment{payment, later},
+			refunds:  refund(10000),
+			want: map[spreadKey]int{
+				{clientPaymentID: "later", saleID: "new"}: 4000,
+			},
+		},
 	}
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			got := planSpread(tc.open, tc.surpluses, tc.payments)
+			got := planSpread(tc.open, tc.surpluses, tc.payments, tc.refunds)
 			if !maps.Equal(got, tc.want) {
 				t.Fatalf("planSpread() = %v; want %v", got, tc.want)
 			}

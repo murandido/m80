@@ -22,7 +22,8 @@ var ErrCreditBelowRefunds = errors.New("credit would fall below what was already
 
 // RefundClientCredit records money handed back to a client and takes it off their credit.
 // The credit is read under the client lock, so two refunds at once cannot both spend it.
-// No replay runs: a refund is not a payment, and the sales are left exactly as they were.
+// No replay runs: the refund only takes what no sale was using, so one would change nothing.
+// Every later replay holds the money back (see withholdRefunds).
 // saleID names the cancelled line it came from, when there is one.
 func RefundClientCredit(tx *gorm.DB, clientID string, saleID *string, cents int, paidOn time.Time, note *string, actorID string) (data.ClientRefund, int, error) {
 	if err := lockClient(tx, clientID); err != nil {
@@ -50,30 +51,34 @@ func RefundClientCredit(tx *gorm.DB, clientID string, saleID *string, cents int,
 	return refund, credit - cents, nil
 }
 
-// UndoClientRefund takes a refund back: the row stays, marked undone, and the credit it had
-// taken off returns by itself because the credit is derived.
-func UndoClientRefund(tx *gorm.DB, refundID, actorID string) (clientID string, credit int, err error) {
+// UndoClientRefund takes a refund back: the row stays, marked undone, and the money is the
+// client's again, so the replay runs and it covers their open sales before becoming credit.
+// It returns the sales whose lines changed.
+func UndoClientRefund(tx *gorm.DB, refundID, actorID string) (saleIDs []string, credit int, err error) {
 	var refund data.ClientRefund
 	err = tx.First(&refund, "id = ? AND deleted_at IS NULL", refundID).Error
 	if errors.Is(err, gorm.ErrRecordNotFound) {
-		return "", 0, ErrClientRefundNotFound
+		return nil, 0, ErrClientRefundNotFound
 	}
 	if err != nil {
-		return "", 0, err
+		return nil, 0, err
 	}
 	if err := lockClient(tx, refund.ClientID); err != nil {
-		return "", 0, err
+		return nil, 0, err
 	}
 	// Under the lock, so two operators undoing the same refund cannot both succeed.
 	res := tx.Model(&data.ClientRefund{}).
 		Where("id = ? AND deleted_at IS NULL", refundID).
 		Updates(map[string]any{"deleted_at": time.Now(), "deleted_by_id": actorID})
 	if res.Error != nil {
-		return "", 0, res.Error
+		return nil, 0, res.Error
 	}
 	if res.RowsAffected == 0 {
-		return "", 0, ErrClientRefundNotFound
+		return nil, 0, ErrClientRefundNotFound
+	}
+	if saleIDs, err = RebalanceClient(tx, refund.ClientID); err != nil {
+		return nil, 0, err
 	}
 	credit, err = CreditOf(tx, refund.ClientID)
-	return refund.ClientID, credit, err
+	return saleIDs, credit, err
 }

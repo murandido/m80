@@ -581,7 +581,7 @@ func (h *SaleHandler) CreateClientRefund(w http.ResponseWriter, r *http.Request)
 
 // DeleteClientRefund handles DELETE /sales/client-refunds/{refundID}
 // @Summary      Desfazer uma devolução ao cliente
-// @Description  Marca a devolução como desfeita (ela continua no histórico) e o valor volta ao crédito do cliente.
+// @Description  Marca a devolução como desfeita (ela continua no histórico) e o valor volta a ser do cliente: cobre as vendas em aberto dele e o que sobrar vira crédito.
 // @Tags         Vendas
 // @Produce      json
 // @Security     BearerAuth
@@ -606,10 +606,11 @@ func (h *SaleHandler) DeleteClientRefund(w http.ResponseWriter, r *http.Request)
 		}
 	}
 
+	var saleIDs []string
 	var credit int
 	err := h.DB.Transaction(func(tx *gorm.DB) error {
 		var txErr error
-		_, credit, txErr = sale.UndoClientRefund(tx, refundID, userCtx.ID)
+		saleIDs, credit, txErr = sale.UndoClientRefund(tx, refundID, userCtx.ID)
 		return txErr
 	})
 	if errors.Is(err, sale.ErrClientRefundNotFound) {
@@ -622,7 +623,11 @@ func (h *SaleHandler) DeleteClientRefund(w http.ResponseWriter, r *http.Request)
 	}
 
 	if refund.SaleID != nil {
-		h.broadcastSaleUpdated(*refund.SaleID)
+		h.broadcastSalesUpdated(*refund.SaleID, saleIDs)
+	} else {
+		for _, saleID := range saleIDs {
+			h.broadcastSaleUpdated(saleID)
+		}
 	}
 	utils.SendJSON(w, r, http.StatusOK, "Client refund undone successfully", schemas.ClientRefundUndoResponse{CreditCents: credit})
 }

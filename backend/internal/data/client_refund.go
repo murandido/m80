@@ -8,9 +8,9 @@ import (
 )
 
 // ClientRefund is money the agency handed back to a client out of their credit. It is not a
-// sale payment: nothing in the client replay reads it, and the only effect it has is the
-// term CreditOf subtracts - see internal/sale/client_refund.go, the only place that writes
-// these. SaleID, when set, names the cancelled line the money came from and is purely
+// sale payment and writes no line on any sale: CreditOf subtracts it, and the client replay
+// holds it back so the money that left cannot cover another ticket. Only
+// internal/sale/client_refund.go writes these. SaleID, when set, names the cancelled line the money came from and is purely
 // informational.
 //
 // Soft-deleted by hand, like ClientPayment, because the history lists undone rows too.
