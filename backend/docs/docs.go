@@ -12634,7 +12634,7 @@ const docTemplate = `{
                         "BearerAuth": []
                     }
                 ],
-                "description": "Marca a devolução como desfeita (ela continua no histórico) e o valor volta ao crédito do cliente.",
+                "description": "Marca a devolução como desfeita (ela continua no histórico) e o valor volta a ser do cliente: cobre as vendas em aberto dele e o que sobrar vira crédito.",
                 "produces": [
                     "application/json"
                 ],

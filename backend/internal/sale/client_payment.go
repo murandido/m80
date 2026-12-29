@@ -28,6 +28,9 @@ import (
 // payment, or moving a sale to another client, is one more replay, and every sale ends
 // up where it would have been had the mistake never happened. What no open sale absorbs
 // is the client's credit, which is therefore a difference and never a stored balance.
+//
+// Money already handed back to the client (data.ClientRefund) is not there to spend, so the
+// replay holds it back before spreading anything - see withholdRefunds.
 
 // ErrClientNotFound is returned when the client being paid for does not exist.
 var ErrClientNotFound = errors.New("client not found")
@@ -188,6 +191,15 @@ func activePaymentsOf(tx *gorm.DB, clientID string) ([]data.ClientPayment, error
 	return payments, err
 }
 
+// activeRefundsOf reads what was handed back to the client and not undone, oldest first.
+func activeRefundsOf(tx *gorm.DB, clientID string) ([]data.ClientRefund, error) {
+	var refunds []data.ClientRefund
+	err := tx.Where("client_id = ? AND deleted_at IS NULL", clientID).
+		Order("created_at, id").
+		Find(&refunds).Error
+	return refunds, err
+}
+
 // CreditOf is the client's credit: what their active payments brought in minus what was
 // spread over sales and what was handed back to them (client_refunds), plus the surplus of
 // their sales that no other sale took. The surplus
@@ -234,12 +246,50 @@ const (
 	noteCreditFromSale  = "Crédito de outra emissão do cliente" //nolint:gosec // G101: a ledger note, not a credential
 )
 
+// withholdRefunds returns what each surplus and each payment still has to spend once the
+// money handed back to the client is out. A refund is taken from the end of the spending
+// order, because that is where the credit it came out of sits: the sales already covered
+// keep the very same lines. Payments typed after the refund go last - they cannot be the
+// money that left, and taking it from them would show a new payment as covering nothing.
+func withholdRefunds(surpluses []surplusSale, payments []data.ClientPayment, refunds []data.ClientRefund) (surplusPools, paymentPools []int) {
+	surplusPools = make([]int, len(surpluses))
+	for i, surplus := range surpluses {
+		surplusPools[i] = surplus.Cents
+	}
+	paymentPools = make([]int, len(payments))
+	for i, payment := range payments {
+		paymentPools[i] = payment.AmountCents
+	}
+
+	for _, refund := range refunds {
+		missing := refund.AmountCents
+		takeFrom := func(pool *int) {
+			taken := min(*pool, missing)
+			*pool -= taken
+			missing -= taken
+		}
+		for i := len(payments) - 1; i >= 0; i-- {
+			if !payments[i].CreatedAt.After(refund.CreatedAt) {
+				takeFrom(&paymentPools[i])
+			}
+		}
+		for i := len(surpluses) - 1; i >= 0; i-- {
+			takeFrom(&surplusPools[i])
+		}
+		for i := len(payments) - 1; i >= 0; i-- {
+			takeFrom(&paymentPools[i])
+		}
+	}
+	return surplusPools, paymentPools
+}
+
 // planSpread is what the derived lines should be, without the database: the surpluses are
 // spent first, in the order of their sales, then each payment in the order it came in, each
 // taking from what the open sales still miss after the sources before it. A surplus always
 // leaves its sale whole (the negative line), whether or not an open sale takes it: what
-// none takes is credit, waiting for the client's next ticket, never money to hand back.
-func planSpread(open []openSale, surpluses []surplusSale, payments []data.ClientPayment) map[spreadKey]int {
+// none takes is credit, waiting for the client's next ticket. What was already handed back
+// (refunds) is held out of both and covers no sale.
+func planSpread(open []openSale, surpluses []surplusSale, payments []data.ClientPayment, refunds []data.ClientRefund) map[spreadKey]int {
 	balances := make([]int, len(open))
 	for i, s := range open {
 		balances[i] = s.Balance
@@ -257,12 +307,13 @@ func planSpread(open []openSale, surpluses []surplusSale, payments []data.Client
 			want[key] = take
 		}
 	}
-	for _, surplus := range surpluses {
+	surplusPools, paymentPools := withholdRefunds(surpluses, payments, refunds)
+	for i, surplus := range surpluses {
 		want[spreadKey{creditFromSaleID: surplus.ID, saleID: surplus.ID}] = -surplus.Cents
-		spend(spreadKey{creditFromSaleID: surplus.ID}, surplus.Cents)
+		spend(spreadKey{creditFromSaleID: surplus.ID}, surplusPools[i])
 	}
-	for _, payment := range payments {
-		spend(spreadKey{clientPaymentID: payment.ID}, payment.AmountCents)
+	for i, payment := range payments {
+		spend(spreadKey{clientPaymentID: payment.ID}, paymentPools[i])
 	}
 	return want
 }
@@ -287,7 +338,11 @@ func RebalanceClient(tx *gorm.DB, clientID string) ([]string, error) {
 	if err != nil {
 		return nil, err
 	}
-	want := planSpread(open, surpluses, payments)
+	refunds, err := activeRefundsOf(tx, clientID)
+	if err != nil {
+		return nil, err
+	}
+	want := planSpread(open, surpluses, payments, refunds)
 
 	// What the lines are: those of every payment of this client (undone ones included), and
 	// every surplus line that leaves or reaches a sale of theirs. A sale that left the

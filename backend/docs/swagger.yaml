@@ -14254,8 +14254,9 @@ paths:
       - Vendas
   /sales/client-refunds/{refundID}:
     delete:
-      description: Marca a devolução como desfeita (ela continua no histórico) e o
-        valor volta ao crédito do cliente.
+      description: 'Marca a devolução como desfeita (ela continua no histórico) e
+        o valor volta a ser do cliente: cobre as vendas em aberto dele e o que sobrar
+        vira crédito.'
       parameters:
       - description: UUID da devolução
         in: path
