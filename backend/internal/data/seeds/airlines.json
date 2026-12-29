@@ -117,6 +117,8 @@
     "name": "UNITED AIRLINES",
     "traveos_airline_id": 85,
     "brand_color": "#002855",
+    "traveos_supported": true,
+    "requires_last_name": true,
     "aliases": [
       "UA"
     ]
