@@ -114,7 +114,7 @@ O `ci.yml` roda em todo PR para a `main` **e** antes de todo deploy (o `deploy-v
 - **Go:** gofmt, vet, `golangci-lint` (versão pinada; linters em `.golangci.yml`), testes com Postgres, `govulncheck`.
 - **Painel:** `pnpm lint` (as regras do React Compiler são erro: código novo não ganha `eslint-disable` sem motivo escrito na linha), `pnpm typecheck`, `pnpm audit --prod` em high/critical.
 - **Extensão:** typecheck, testes, `pnpm audit`.
-- **Python:** `ruff` (pinado), testes do azul-login-service, `pip-audit`, sem exceções.
+- **Python:** `ruff` (pinado), testes do azul-login-service, `pip-audit`, com uma única exceção temporária e comentada no `ci.yml` (CVE-2026-137940 do Pillow, sem versão corrigida e em código que o pdf-service não alcança); remover quando sair a correção.
 - **Secrets:** `gitleaks` no histórico inteiro; não-secret conhecido fica no `.gitleaksignore` por fingerprint, com motivo.
 - O Dependabot (`.github/dependabot.yml`) abre as atualizações semanais; cada uma é um PR comum, passa pelo mesmo gate e só vai ao ar com label.
 
