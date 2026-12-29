@@ -6,6 +6,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/murandido/m-80-backend/internal/account"
+	"github.com/murandido/m-80-backend/internal/businessday"
 	"github.com/murandido/m-80-backend/internal/data"
 	"gorm.io/gorm"
 )
@@ -273,11 +274,12 @@ func TestTheWindowDecidesWhatStillCounts(t *testing.T) {
 
 	runInTx(t, func(tx *gorm.DB) {
 		world := seedCPFWorld(t, tx, 25, data.CPFLimitWindowCalendarYear, data.CPFLimitModeDistinctPeople)
-		now := time.Now()
+		now := time.Now().In(businessday.Location)
 
-		// December of last year, and thirteen months ago: the first is inside a rolling
+		// The last second of last year, and thirteen months ago: the first is inside a rolling
 		// twelve months but outside this calendar year, the second is outside both.
-		lastDecember := time.Date(now.Year()-1, time.December, 15, 12, 0, 0, 0, now.Location())
+		// Any earlier day in December leaves the rolling window before this December ends.
+		lastDecember := time.Date(now.Year(), time.January, 1, 0, 0, 0, 0, now.Location()).Add(-time.Second)
 		thirteenMonthsAgo := now.AddDate(0, -13, 0)
 		thisYear := time.Date(now.Year(), time.January, 1, 12, 0, 0, 0, now.Location()).AddDate(0, 0, 1)
 
