@@ -141,7 +141,7 @@ jobs:
       - name: Set up Go
         uses: actions/setup-go@v7
         with:
-          go-version: '1.26.11'
+          go-version: '1.26.12'
 
       # Runs govulncheck ourselves rather than golang/govulncheck-action, because the action is
       # all-or-nothing and govulncheck has no per-id ignore. The gate still fails on any
@@ -271,8 +271,12 @@ jobs:
           pip install -r requirements.txt
           python -m unittest test_http_login
 
+      # CVE-2026-137940 has no patched Pillow yet: a crafted image crashes the process
+      # through ImageMath's integer divide/modulo. Pillow is only here through WeasyPrint,
+      # and neither WeasyPrint nor app.py imports ImageMath, so nothing reaches it. Drop
+      # the ignore once a fixed Pillow is released.
       - name: Audit pdf-service
-        run: pip-audit -r pdf-service/requirements.txt
+        run: pip-audit -r pdf-service/requirements.txt --ignore-vuln CVE-2026-137940
 
       - name: Audit azul-login-service
         run: pip-audit -r carriers/azul-login-service/requirements.txt
@@ -292,7 +296,7 @@ jobs:
       - name: Set up Go
         uses: actions/setup-go@v7
         with:
-          go-version: '1.26.11'
+          go-version: '1.26.12'
           cache: false
 
       # Built from source at a pinned tag rather than through gitleaks-action, which
