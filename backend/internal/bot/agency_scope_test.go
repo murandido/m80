@@ -41,19 +41,25 @@ func TestResolveEmissao_AgencyStaysInsideTheSendersScope(t *testing.T) {
 			t.Errorf("foreign agency: want a refusal, got %v", err)
 		}
 
-		before := countRows(t, tx, "agencies", "1 = ?", 1)
+		// Counted by the name the conjured agency would get (the nickname, which carries this
+		// test's random suffix), not over the whole table: other packages' tests commit
+		// agencies and delete them in their cleanup while `go test ./...` runs every package
+		// against the same database, so a table-wide count moves under this test's feet.
 		msg = f.message("Heraldo")
 		msg.AgencyNickname = "brandnew" + suffix
 		if _, err := resolveEmissao(tx, msg, scope); err == nil {
 			t.Error("unknown agency: a restricted sender must not conjure one")
 		}
-		if after := countRows(t, tx, "agencies", "1 = ?", 1); after != before {
-			t.Errorf("unknown agency: %d agencies were created", after-before)
+		if created := countRows(t, tx, "agencies", "name = ?", msg.AgencyNickname); created != 0 {
+			t.Errorf("unknown agency: %d agencies were created", created)
 		}
 
-		// A dev still conjures it, as before.
+		// A dev still conjures it, as before - and the count above would have seen it.
 		if _, err := resolveEmissao(tx, msg, access.FullScope()); err != nil {
 			t.Errorf("dev with an unknown agency: %v", err)
+		}
+		if created := countRows(t, tx, "agencies", "name = ?", msg.AgencyNickname); created != 1 {
+			t.Errorf("dev with an unknown agency: %d agencies named %q, want 1", created, msg.AgencyNickname)
 		}
 	})
 }
