@@ -252,6 +252,80 @@ func TestExpectedBalanceCountsALateRefundOfAClosedBooking(t *testing.T) {
 	}
 }
 
+// A booking from before the account's stock was tracked, cancelled after the cut. No batch
+// paid for it, so its points come back as a batch the operator records, and the refund
+// itself must not count them a second time.
+func TestExpectedBalanceLeavesOutTheRefundOfABookingNoBatchPaidFor(t *testing.T) {
+	cases := []struct {
+		name          string
+		openingPoints int  // a batch from before the cut that paid for part of the booking
+		cancelled     bool // on 2026-09-05
+		refunded      *int
+		altered       int // points an alteration after the cut charged, or gave back
+		want          int
+	}{
+		{name: "full cancellation", cancelled: true, want: 100000},
+		{name: "explicit partial refund", cancelled: true, refunded: ptr(20000), want: 100000},
+		{name: "cancellation of a booking altered after the cut", cancelled: true, altered: 10000, want: 100000},
+		{name: "partial refund that only covers the alteration", cancelled: true, refunded: ptr(10000), altered: 10000, want: 100000},
+		{name: "alteration that gave points back", altered: -15000, want: 100000},
+		{name: "cancellation after an alteration gave points back", cancelled: true, altered: -15000, want: 100000},
+		// 30000 of the 50000 came from the opening batch, and those do return to it.
+		{name: "booking a batch paid for in part", openingPoints: 30000, cancelled: true, want: 130000},
+		{name: "partial refund of a booking a batch paid for in part", openingPoints: 30000, cancelled: true, refunded: ptr(25000), want: 105000},
+		{name: "never cancelled", want: 100000},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			runInTx(t, func(tx *gorm.DB) {
+				f := seedFixture(t, tx)
+				if c.openingPoints != 0 {
+					seedBatch(t, tx, f, "2026-08-01", c.openingPoints, 45000)
+				}
+				booking := seedIssuance(t, tx, f, "2026-08-10", 50000)
+				if _, err := Close(tx, f.account.ID, day("2026-08-01"), day("2026-08-31"), f.user.ID); err != nil {
+					t.Fatalf("closing August: %v", err)
+				}
+				seedBatch(t, tx, f, "2026-09-01", 100000, 150000)
+				if c.altered != 0 {
+					seedAdjustment(t, tx, f, booking, "2026-09-03", c.altered, 1500)
+				}
+				if c.cancelled {
+					updates := map[string]any{"active": false, "cancelled_at": instantOn("2026-09-05")}
+					if c.refunded != nil {
+						updates["refunded_points"] = *c.refunded
+					}
+					if err := tx.Model(&booking).Updates(updates).Error; err != nil {
+						t.Fatalf("cancelling: %v", err)
+					}
+				}
+
+				balances, err := ExpectedBalances(tx, []string{f.account.ID})
+				if err != nil {
+					t.Fatalf("ExpectedBalances: %v", err)
+				}
+				if got := balances[f.account.ID]; got != c.want {
+					t.Errorf("balance: got %d, want %d", got, c.want)
+				}
+
+				// And the costing agrees: it is what the batches still hold.
+				if err := Recompute(tx, f.account.ID); err != nil {
+					t.Fatalf("Recompute: %v", err)
+				}
+				held := c.openingPoints + 100000
+				for _, row := range allocationsOf(t, tx, f.account.ID) {
+					if row.BatchID != nil {
+						held -= row.Points
+					}
+				}
+				if held != c.want {
+					t.Errorf("batches less their slices: got %d, want %d", held, c.want)
+				}
+			})
+		})
+	}
+}
+
 func ptr(value int) *int { return &value }
 
 // Several accounts in one call must each get exactly what they would get alone. The

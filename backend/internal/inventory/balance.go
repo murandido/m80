@@ -23,13 +23,13 @@ import (
 //	batches
 //	  − what closed periods already took (frozen allocations, which by definition never move)
 //	  − points issued after the cut
-//	  + points refunded after the cut
+//	  + points refunded after the cut, except to a booking no batch paid for
 //
 // The open half comes straight from the issuances table, so a booking made a second ago is
 // in it.
 //
 // Every figure is one aggregate grouped by account, with each account's own cut joined in
-// from the periods, so a page of accounts costs the same six queries as one. It used to
+// from the periods, so a page of accounts costs the same seven queries as one. It used to
 // loop over the accounts with four or five queries each, which is what made the account
 // list slow to search: the list asks for every account on the page at once.
 func ExpectedBalances(db *gorm.DB, accountIDs []string) (map[string]int, error) {
@@ -163,7 +163,73 @@ func ExpectedBalances(db *gorm.DB, accountIDs []string) (map[string]int, error) 
 		balances[accountID] -= points
 	}
 
+	unbacked, err := openReturnsWithoutBatch(db, owning, closedCuts)
+	if err != nil {
+		return nil, err
+	}
+	for accountID, points := range unbacked {
+		balances[accountID] -= points
+	}
+
 	return balances, nil
+}
+
+// openReturnsWithoutBatch is how many points came back after the cut to bookings the closed
+// periods froze without a batch.
+//
+// Those bookings are the history nobody modelled: their consumption never lowered this
+// balance, so their return must not raise it. The points are real, and they enter the stock
+// the way any others do, as a batch the operator records with what they cost (a no-show fee
+// split between the agencies, or nothing). Counting the return as well would show them twice.
+//
+// An issuance's return is its refund plus what alterations gave back, less what alterations
+// after the cut charged: those points were taken in the open half, and come back first. It
+// is capped at the frozen shortfall because reverseAgainst gives pending points back before
+// a batch's, and the rest did come from a batch.
+func openReturnsWithoutBatch(db *gorm.DB, accountIDs []string, closedCuts func() *gorm.DB) (map[string]int, error) {
+	frozenShortfalls := db.Model(&data.PointBatchAllocation{}).
+		Select("point_batch_allocations.issuance_id, cuts.cut, SUM(point_batch_allocations.points) AS points").
+		Joins("JOIN issuances ON issuances.id = point_batch_allocations.issuance_id").
+		Joins("JOIN (?) AS cuts ON cuts.account_id = issuances.account_id", closedCuts()).
+		Where("point_batch_allocations.occurred_on <= cuts.cut AND point_batch_allocations.batch_id IS NULL").
+		Group("point_batch_allocations.issuance_id, cuts.cut").
+		Having("SUM(point_batch_allocations.points) > 0")
+
+	alterations := db.Model(&data.IssuanceAdjustment{}).
+		Select(`issuance_adjustments.issuance_id,
+		        SUM(issuance_adjustments.points) AS total,
+		        COALESCE(SUM(issuance_adjustments.points) FILTER (WHERE issuance_adjustments.occurred_on > shortfalls.cut), 0) AS after_cut`).
+		Joins("JOIN (?) AS shortfalls ON shortfalls.issuance_id = issuance_adjustments.issuance_id", frozenShortfalls).
+		Group("issuance_adjustments.issuance_id")
+
+	type accountTotal struct {
+		AccountID string
+		Points    int
+	}
+	var rows []accountTotal
+	err := db.Model(&data.Issuance{}).
+		Select(`issuances.account_id,
+		        SUM(LEAST(shortfalls.points, GREATEST(0,
+		            CASE
+		                WHEN DATE(COALESCE(issuances.cancelled_at, issuances.created_at) AT TIME ZONE ?) <= shortfalls.cut THEN 0
+		                WHEN issuances.refunded_points IS NOT NULL THEN issuances.refunded_points
+		                WHEN issuances.cancelled_at IS NOT NULL AND NOT issuances.cancellation_only THEN issuances.points + COALESCE(alterations.total, 0)
+		                ELSE 0
+		            END - COALESCE(alterations.after_cut, 0)))) AS points`, businessday.Timezone).
+		Joins("JOIN (?) AS shortfalls ON shortfalls.issuance_id = issuances.id", frozenShortfalls).
+		Joins("LEFT JOIN (?) AS alterations ON alterations.issuance_id = issuances.id", alterations).
+		Where("issuances.account_id IN ?", accountIDs).
+		Group("issuances.account_id").
+		Scan(&rows).Error
+	if err != nil {
+		return nil, fmt.Errorf("inventory.ExpectedBalances: summing returns without a batch: %w", err)
+	}
+
+	unbacked := make(map[string]int, len(rows))
+	for _, row := range rows {
+		unbacked[row.AccountID] = row.Points
+	}
+	return unbacked, nil
 }
 
 // openAdjustedPoints is what each account's alterations took out of the open period, net
