@@ -100,7 +100,7 @@ func TestCancelledSaleKeepsWhatItReceivedAfterTheCreditReplay(t *testing.T) {
 		if err := tx.First(&issuance, "id = ?", target.IssuanceID).Error; err != nil {
 			t.Fatalf("reading the issuance: %v", err)
 		}
-		if rec := callCancel(tx, issuance.ID, issuance.IssuerID, `{"cancellation_fee":30000}`); rec.Code != http.StatusOK {
+		if rec := callCancel(tx, issuance.ID, issuance.IssuerID, `{"refunded_points":1000,"cancellation_fee":30000}`); rec.Code != http.StatusOK {
 			t.Fatalf("cancel status = %d (body: %s)", rec.Code, rec.Body.String())
 		}
 
@@ -134,7 +134,7 @@ func TestCancelledSaleAmountIsWhatGoesBackToTheClient(t *testing.T) {
 		if err := tx.First(&issuance, "id = ?", target.IssuanceID).Error; err != nil {
 			t.Fatalf("reading the issuance: %v", err)
 		}
-		if rec := callCancel(tx, issuance.ID, issuance.IssuerID, `{}`); rec.Code != http.StatusOK {
+		if rec := callCancel(tx, issuance.ID, issuance.IssuerID, `{"refunded_points":1000}`); rec.Code != http.StatusOK {
 			t.Fatalf("cancel status = %d (body: %s)", rec.Code, rec.Body.String())
 		}
 		if credit := creditOf(t, tx, client.ID); credit != 110_000 {

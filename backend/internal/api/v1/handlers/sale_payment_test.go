@@ -282,7 +282,7 @@ func TestSalePayments_CancellingAPaidIssuanceLeavesARefundToMake(t *testing.T) {
 		}
 
 		canceller := createUser(t, tx, "Cancelador "+uuid.New().String()[:8])
-		if rec := callCancel(tx, issuance.ID, canceller.ID, ""); rec.Code != http.StatusOK {
+		if rec := callCancel(tx, issuance.ID, canceller.ID, `{"refunded_points":20000}`); rec.Code != http.StatusOK {
 			t.Fatalf("cancel: got %d (body: %s)", rec.Code, rec.Body.String())
 		}
 
@@ -328,7 +328,7 @@ func TestSalePayments_ACancelledSaleWithNoMoneyInItIsSettled(t *testing.T) {
 		}
 
 		canceller := createUser(t, tx, "Cancelador "+uuid.New().String()[:8])
-		if rec := callCancel(tx, issuance.ID, canceller.ID, ""); rec.Code != http.StatusOK {
+		if rec := callCancel(tx, issuance.ID, canceller.ID, `{"refunded_points":20000}`); rec.Code != http.StatusOK {
 			t.Fatalf("cancel: got %d (body: %s)", rec.Code, rec.Body.String())
 		}
 
@@ -366,7 +366,7 @@ func TestSalePayments_RefundingACancelledSaleClearsIt(t *testing.T) {
 			t.Fatalf("payment: got %d (body: %s)", rec.Code, rec.Body.String())
 		}
 		canceller := createUser(t, tx, "Cancelador "+uuid.New().String()[:8])
-		if rec := callCancel(tx, issuance.ID, canceller.ID, ""); rec.Code != http.StatusOK {
+		if rec := callCancel(tx, issuance.ID, canceller.ID, `{"refunded_points":20000}`); rec.Code != http.StatusOK {
 			t.Fatalf("cancel: got %d (body: %s)", rec.Code, rec.Body.String())
 		}
 		if rec := callCreatePayment(t, tx, sale.ID, payment(-pricedSaleAmount)); rec.Code != http.StatusCreated {

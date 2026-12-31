@@ -63,7 +63,8 @@ type Amount struct {
 	// AdjustmentCents is the part of Cents the ticket's alterations added, so a caller can
 	// tell what was owed for the booking alone.
 	AdjustmentCents int
-	// CancellationFeeCents is the airline's cancellation fee, which the client always pays.
+	// CancellationFeeCents is what the client pays for a cancelled ticket: the airline's fee
+	// plus whatever part of the price it did not give back (see RetainedCents).
 	// It is what a cancelled sale still owes. Zero on a live sale and on a cancellation with
 	// no fee.
 	CancellationFeeCents int
@@ -136,6 +137,19 @@ func ReceivedCents(db *gorm.DB, saleID string) (int, error) {
 		Select("COALESCE(SUM(amount_cents), 0) - COALESCE(SUM(amount_cents) FILTER (WHERE credit_from_sale_id = sale_id), 0)").
 		Scan(&total).Error
 	return total, err
+}
+
+// RetainedCents is the part of a cancelled ticket the client does not get back: what it was
+// worth less what the airline returned (the points at the client's rate, plus the taxes). It
+// has to be read while the sale is still live, when amount still holds its price.
+//
+// A refund worth the whole computed price retains nothing, whatever the operator typed over
+// that price in the payments control: a markup is not something the airline kept.
+func RetainedCents(amount Amount, refundedCents int) int {
+	if refundedCents >= amount.Cents-amount.PriceAdjustmentCents {
+		return 0
+	}
+	return max(0, amount.Cents-refundedCents)
 }
 
 // BalanceCents is the money still to move on a sale, signed: positive is owed by the

@@ -344,7 +344,7 @@ func TestCancelIssuance_APaidSaleBecomesARefundToMake(t *testing.T) {
 			t.Fatalf("marking paid: got %d (body: %s)", rec.Code, rec.Body.String())
 		}
 
-		rec := callCancel(tx, issuance.ID, user.ID, "")
+		rec := callCancel(tx, issuance.ID, user.ID, `{"refunded_points":1000}`)
 		if rec.Code != http.StatusOK {
 			t.Fatalf("status: got %d, want %d (body: %s)", rec.Code, http.StatusOK, rec.Body.String())
 		}
@@ -375,7 +375,7 @@ func TestCancelIssuance_AnUnpaidSaleHasNothingLeftToDo(t *testing.T) {
 		sale := data.Sale{IssuanceID: issuance.ID}
 		create(t, tx, &sale)
 
-		if rec := callCancel(tx, issuance.ID, user.ID, ""); rec.Code != http.StatusOK {
+		if rec := callCancel(tx, issuance.ID, user.ID, `{"refunded_points":1000}`); rec.Code != http.StatusOK {
 			t.Fatalf("status: got %d, want 200 (body: %s)", rec.Code, rec.Body.String())
 		}
 

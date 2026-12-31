@@ -49,7 +49,7 @@ func TestCancellationFeeIsOwedByTheClient(t *testing.T) {
 
 		// A cancellation with nothing to do - no fee, nothing paid - stays off that day.
 		quiet := seedClientSale(t, tx, client.ID, 10_000, old)
-		if rec := callCancel(tx, quiet.IssuanceID, issuance.IssuerID, `{}`); rec.Code != http.StatusOK {
+		if rec := callCancel(tx, quiet.IssuanceID, issuance.IssuerID, `{"refunded_points":1000}`); rec.Code != http.StatusOK {
 			t.Fatalf("cancel status = %d", rec.Code)
 		}
 		if findSale(callGetSales(t, tx, "date_from="+today+"&date_to="+today), quiet.ID) != nil {

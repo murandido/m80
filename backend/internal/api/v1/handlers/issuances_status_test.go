@@ -40,7 +40,7 @@ func TestUpdateIssuance_StatusOnACancelledIssuanceIsRefused(t *testing.T) {
 				linked := data.Sale{IssuanceID: issuance.ID}
 				create(t, tx, &linked)
 
-				if rec := callCancel(tx, issuance.ID, user.ID, `{"cancellation_fee": 15000}`); rec.Code != http.StatusOK {
+				if rec := callCancel(tx, issuance.ID, user.ID, `{"refunded_points": 1000, "cancellation_fee": 15000}`); rec.Code != http.StatusOK {
 					t.Fatalf("cancel: got %d (body: %s)", rec.Code, rec.Body.String())
 				}
 

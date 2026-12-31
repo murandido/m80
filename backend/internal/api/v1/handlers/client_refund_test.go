@@ -30,7 +30,7 @@ func seedClientWithCancelledCredit(t *testing.T, tx *gorm.DB, price int) (data.C
 	if err := tx.First(&issuance, "id = ?", target.IssuanceID).Error; err != nil {
 		t.Fatalf("reading the issuance: %v", err)
 	}
-	if rec := callCancel(tx, issuance.ID, issuance.IssuerID, `{}`); rec.Code != 200 {
+	if rec := callCancel(tx, issuance.ID, issuance.IssuerID, `{"refunded_points":1000}`); rec.Code != 200 {
 		t.Fatalf("cancel status = %d (body: %s)", rec.Code, rec.Body.String())
 	}
 	if credit := creditOf(t, tx, client.ID); credit != price {
