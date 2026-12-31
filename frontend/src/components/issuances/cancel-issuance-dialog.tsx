@@ -28,7 +28,7 @@ import { Spinner } from "@/components/ui/spinner"
 import { Switch } from "@/components/ui/switch"
 import { DateInput } from "@/components/ui/date-input"
 import { useGridContext } from "@/components/issuances/grid-context"
-import { parseCurrencyBRLInput } from "@/lib/currency"
+import { formatCurrencyBRL, parseCurrencyBRLInput, pointsValueCents } from "@/lib/currency"
 import {
   formatSignedPaddedPoints,
   parsePointsFromThousands,
@@ -81,7 +81,14 @@ const emptyForm: CancelFormData = {
   cancelled_on: todayISO(),
 }
 
-export function CancelIssuanceButton({ r }: { r: number }) {
+export function CancelIssuanceButton({
+  r,
+  valueOfTheThousand,
+}: {
+  r: number
+  // What the client pays per thousand points, which is what refunded points are worth to them.
+  valueOfTheThousand: number | null
+}) {
   const { requestSaveActiveCell, onCancelRow } = useGridContext()
   const [open, setOpen] = useState(false)
   const [isPending, startTransition] = useTransition()
@@ -95,6 +102,15 @@ export function CancelIssuanceButton({ r }: { r: number }) {
   // Watched rather than read off the Controller's field: the confirmation line has to update on
   // every keystroke, and this is the only place in the form that reads a value it does not own.
   const refundedPoints = parsePointsFromThousands(form.watch("refunded_points"))
+  const refundedTaxes = parseCurrencyBRLInput(form.watch("refunded_taxes"))
+  const cancellationFee = parseCurrencyBRLInput(form.watch("cancellation_fee"))
+  // Mirrors the backend: the client gets back what the airline returned, less the fee.
+  const clientRefundCents = Math.max(
+    0,
+    pointsValueCents(refundedPoints ?? 0, valueOfTheThousand ?? 0) +
+      (refundedTaxes ?? 0) -
+      (cancellationFee ?? 0),
+  )
 
   function onSubmit(values: CancelFormData) {
     startTransition(async () => {
@@ -145,7 +161,9 @@ export function CancelIssuanceButton({ r }: { r: number }) {
           <Ban className="h-3.5 w-3.5 text-amber-600" />
         </Button>
       </DialogTrigger>
-      <DialogContent>
+      {/* Taller than a small laptop's window: without its own scroll the confirm button would
+          sit off screen, where nothing can reach it. */}
+      <DialogContent className="max-h-[calc(100dvh-2rem)] overflow-y-auto">
         {/* Radix portals this to document.body, but React synthetic events still bubble
             through the React tree - where this dialog is a descendant of the grid's
             keyboard handler. Without this, typing in the form also drives the spreadsheet
@@ -157,8 +175,8 @@ export function CancelIssuanceButton({ r }: { r: number }) {
           <DialogHeader>
             <DialogTitle>Cancelar emissão</DialogTitle>
             <DialogDescription>
-              Informe os valores de reembolso, se houver. Todos os campos são opcionais — deixe
-              em branco para cancelar sem reembolso.
+              Informe o que a companhia devolveu. O que ficar em branco conta como não
+              devolvido e continua sendo cobrado do cliente.
             </DialogDescription>
           </DialogHeader>
 
@@ -295,10 +313,27 @@ export function CancelIssuanceButton({ r }: { r: number }) {
                       disabled={isPending}
                     />
                   </InputGroup>
-                  {fieldState.invalid && <FieldError errors={[fieldState.error]} />}
+                  {fieldState.invalid ? (
+                    <FieldError errors={[fieldState.error]} />
+                  ) : (
+                    <p className="text-xs text-slate-500">
+                      Cobrada além do que a companhia não devolveu.
+                    </p>
+                  )}
                 </Field>
               )}
             />
+
+            <div className="rounded-md bg-slate-100 px-3 py-2" aria-live="polite">
+              <p className="flex justify-between font-medium text-slate-900 tabular-nums">
+                <span>Volta para o cliente</span>
+                <span>{formatCurrencyBRL(clientRefundCents)}</span>
+              </p>
+              <p className="text-xs text-slate-500">
+                Vira crédito se a passagem já foi paga. O restante do valor fica retido; se ela
+                não foi paga, o cliente continua devendo o retido.
+              </p>
+            </div>
           </div>
 
           <DialogFooter>
