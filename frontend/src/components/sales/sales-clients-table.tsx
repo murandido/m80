@@ -814,9 +814,9 @@ export function SalesClientsTable({
                 {isCancelled && sale.cancellation_fee_cents > 0 && (
                   <span
                     className="rounded-full bg-slate-200 px-1.5 py-0.5 text-[10px] font-semibold tracking-wide text-slate-800 uppercase"
-                    title="Multa de cancelamento, paga pelo cliente"
+                    title="Multa e o que a companhia não devolveu, pagos pelo cliente"
                   >
-                    multa
+                    retido
                   </span>
                 )}
                 {(sale.alteration_day || sale.adjustment_cents !== 0) && (
@@ -1080,7 +1080,7 @@ function AmountCell({
             <dl className="grid grid-cols-[1fr_auto] gap-x-3 gap-y-0.5 tabular-nums">
               <dt className="text-slate-500">Recebido</dt>
               <dd className="text-right">{formatCurrencyBRL(sale.received_cents)}</dd>
-              <dt className="text-slate-500">Multa retida</dt>
+              <dt className="text-slate-500">Retido</dt>
               <dd className="text-right">− {formatCurrencyBRL(sale.cancellation_fee_cents)}</dd>
               <dt className="border-t pt-0.5 font-medium text-slate-900">Devolvido</dt>
               <dd className="border-t pt-0.5 text-right font-medium text-slate-900">
@@ -1151,7 +1151,7 @@ function AmountCell({
             type="button"
             disabled={disabled}
             onClick={onCountAsPaid}
-            title="Se o cliente já tinha pago e não constava, registra o valor total como pago: o valor volta como crédito, menos a multa"
+            title="Se o cliente já tinha pago e não constava, registra o valor total como pago: o valor volta como crédito, menos o que ficou retido"
             className="text-[11px] text-sky-700 underline-offset-2 hover:underline disabled:opacity-50"
           >
             Já estava paga? Considerar paga

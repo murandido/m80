@@ -903,7 +903,10 @@ export function IssuancePanel({
                 // The grid's cancel dialog, whose trigger hides until its row is hovered -
                 // forced visible and to this row's size here.
                 <span className="[&_button]:!h-8 [&_button]:!w-8 [&_button]:!opacity-100 [&_svg]:!size-5 [&_svg]:!text-orange-500">
-                  <CancelIssuanceButton r={number - 1} />
+                  <CancelIssuanceButton
+                    r={number - 1}
+                    valueOfTheThousand={row.value_of_the_thousand}
+                  />
                 </span>
               )}
               {row.id && cancelled && (

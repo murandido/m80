@@ -159,3 +159,28 @@ func TestAdjustmentClientCents(t *testing.T) {
 		})
 	}
 }
+
+func TestRetainedCents(t *testing.T) {
+	tests := []struct {
+		name     string
+		amount   Amount
+		refunded int
+		want     int
+	}{
+		{"nothing back", Amount{Cents: 100_000}, 0, 100_000},
+		{"part back", Amount{Cents: 100_000}, 22_000, 78_000},
+		{"all back", Amount{Cents: 100_000}, 100_000, 0},
+		{"more than the price back", Amount{Cents: 100_000}, 120_000, 0},
+		{"marked up, all back", Amount{Cents: 110_000, PriceAdjustmentCents: 10_000}, 100_000, 0},
+		{"marked up, part back", Amount{Cents: 110_000, PriceAdjustmentCents: 10_000}, 22_000, 88_000},
+		{"discounted, almost all back", Amount{Cents: 90_000, PriceAdjustmentCents: -10_000}, 95_000, 0},
+		{"not priced yet", Amount{}, 0, 0},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := RetainedCents(tt.amount, tt.refunded); got != tt.want {
+				t.Errorf("RetainedCents = %d, want %d", got, tt.want)
+			}
+		})
+	}
+}

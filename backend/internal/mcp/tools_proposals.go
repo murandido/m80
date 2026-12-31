@@ -16,9 +16,9 @@ import (
 type proposeCancelInput struct {
 	IssuanceID       string  `json:"issuance_id" jsonschema:"ID (uuid) da emissão."`
 	Reason           string  `json:"reason" jsonschema:"Por que cancelar (vai para quem aprova)."`
-	RefundedPoints   *int    `json:"refunded_points,omitempty" jsonschema:"Pontos devolvidos pela cia (>= 0)."`
-	RefundedTaxes    *int    `json:"refunded_taxes,omitempty" jsonschema:"Taxas devolvidas, em centavos (>= 0)."`
-	CancellationFee  *int    `json:"cancellation_fee,omitempty" jsonschema:"Multa cobrada do cliente, em centavos (>= 0)."`
+	RefundedPoints   *int    `json:"refunded_points,omitempty" jsonschema:"Pontos devolvidos pela cia (>= 0). O que não voltar continua cobrado do cliente; vazio = nada voltou."`
+	RefundedTaxes    *int    `json:"refunded_taxes,omitempty" jsonschema:"Taxas devolvidas, em centavos (>= 0). O que não voltar continua cobrado do cliente; vazio = nada voltou."`
+	CancellationFee  *int    `json:"cancellation_fee,omitempty" jsonschema:"Multa cobrada do cliente além do que a cia não devolveu, em centavos (>= 0)."`
 	CancelledOn      *string `json:"cancelled_on,omitempty" jsonschema:"Dia em que a cia devolveu os pontos (AAAA-MM-DD), quando não for hoje."`
 	CancellationOnly bool    `json:"cancellation_only,omitempty" jsonschema:"A emissão existe só para carregar este estorno (reserva feita fora do painel)."`
 }

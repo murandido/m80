@@ -1217,7 +1217,7 @@ func (h *IssuanceHandler) DeleteIssuance(w http.ResponseWriter, r *http.Request)
 
 // CancelIssuance handles the POST /issuances/{id}/cancel route.
 // @Summary      Cancelar emissão
-// @Description  Cancela uma emissão (active=false, cancelled_at=now, ou a data em cancelled_on), registra os valores de reembolso e grava um audit log. Tudo numa única transação. Os pagamentos da venda não são apagados: a venda passa a dever só a multa, e o que o cliente pagou além dela vira crédito dele. Com cancellation_only=true, a emissão passa a valer apenas como estorno: o saldo do fornecedor conta o reembolso e não os pontos, para o caso da reserva ter sido feita fora do painel, e o valor da passagem é lançado como pago pelo cliente fora do sistema, virando crédito dele.
+// @Description  Cancela uma emissão (active=false, cancelled_at=now, ou a data em cancelled_on), registra os valores de reembolso e grava um audit log. Tudo numa única transação. Os pagamentos da venda não são apagados: a venda passa a dever o que a companhia não devolveu (preço menos pontos e taxas reembolsados) mais a multa, e o que o cliente pagou além disso vira crédito dele. A soma dos dois é gravada em cancellation_fee. Com cancellation_only=true, a emissão passa a valer apenas como estorno: o saldo do fornecedor conta o reembolso e não os pontos, para o caso da reserva ter sido feita fora do painel, e o valor da passagem é lançado como pago pelo cliente fora do sistema, virando crédito dele.
 // @Tags         Emissões
 // @Accept       json
 // @Produce      json
@@ -1290,6 +1290,7 @@ func (h *IssuanceHandler) CancelIssuance(w http.ResponseWriter, r *http.Request)
 			RefundedTaxes:    req.RefundedTaxes,
 			CancellationFee:  req.CancellationFee,
 			CancellationOnly: req.CancellationOnly,
+			ChargeUnrefunded: true,
 			CancelledAt:      cancelledAt,
 		}, userCtx.ID)
 		return txErr

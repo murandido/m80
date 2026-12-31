@@ -21,6 +21,14 @@ type CancelInput struct {
 	RefundedTaxes   *int
 	CancellationFee *int
 
+	// ChargeUnrefunded makes the client keep paying for what the airline did not give back,
+	// on top of CancellationFee: a no-show that only returned the boarding tax is worth that
+	// tax to the client, not the whole ticket. Refunds left empty count as nothing returned.
+	//
+	// The panel sets it. The spreadsheet importer does not: its sheets describe the
+	// supplier's side only, and a client must not start owing money over them.
+	ChargeUnrefunded bool
+
 	// CancelledAt backdates the cancellation, mirroring CreateInput.CreatedAt.
 	//
 	// cancelled_at is what the costing, the supplier balance and the dashboard read as
@@ -106,6 +114,7 @@ func Cancel(db *gorm.DB, issuance data.Issuance, in CancelInput, actorID string)
 	// the recalculation below moves a client's money around: afterwards the sale keeps only
 	// the fee, and what goes back to the client could no longer be told.
 	var soldTicket data.Sale
+	var retainedCents int
 	if err := db.Select("id").Where("issuance_id = ?", issuance.ID).Limit(1).Find(&soldTicket).Error; err != nil {
 		return data.Issuance{}, err
 	}
@@ -115,6 +124,25 @@ func Cancel(db *gorm.DB, issuance data.Issuance, in CancelInput, actorID string)
 			return data.Issuance{}, err
 		}
 		columns["received_at_cancellation_cents"] = received
+
+		if in.ChargeUnrefunded {
+			// Read here, while the sale is still live and worth its price.
+			amount, err := sale.AmountOf(db, soldTicket.ID)
+			if err != nil {
+				return data.Issuance{}, err
+			}
+			retainedCents = sale.RetainedCents(amount, refundedCents(issuance, in))
+			if retainedCents > 0 {
+				// Kept in the fee, which is already what a cancelled sale owes and what the
+				// payments screen writes when the amount given back is typed there.
+				charged := retainedCents
+				if in.CancellationFee != nil {
+					charged += *in.CancellationFee
+				}
+				issuance.CancellationFee = &charged
+				columns["cancellation_fee"] = issuance.CancellationFee
+			}
+		}
 	}
 
 	// A conditional write of the cancellation columns alone, never a Save of the whole
@@ -148,6 +176,7 @@ func Cancel(db *gorm.DB, issuance data.Issuance, in CancelInput, actorID string)
 		"refunded_points":   in.RefundedPoints,
 		"refunded_taxes":    in.RefundedTaxes,
 		"cancellation_fee":  in.CancellationFee,
+		"retained_cents":    retainedCents,
 		"cancelled_at":      now,
 		"cancellation_only": in.CancellationOnly,
 	})
@@ -165,4 +194,17 @@ func Cancel(db *gorm.DB, issuance data.Issuance, in CancelInput, actorID string)
 	}
 
 	return issuance, nil
+}
+
+// refundedCents is what the airline returned, in the client's money: the points at the rate
+// the client paid for them, plus the taxes.
+func refundedCents(issuance data.Issuance, in CancelInput) int {
+	cents := 0
+	if in.RefundedPoints != nil {
+		cents += sale.PointsValueCents(*in.RefundedPoints, issuance.ValueOfTheThousand)
+	}
+	if in.RefundedTaxes != nil {
+		cents += *in.RefundedTaxes
+	}
+	return cents
 }

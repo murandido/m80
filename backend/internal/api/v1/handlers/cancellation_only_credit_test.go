@@ -34,7 +34,7 @@ func TestCancelIssuance_CancellationOnlyBecomesClientCredit(t *testing.T) {
 		estorno := seedClientSale(t, tx, client.ID, 10000, base.Add(48*time.Hour))
 		actor := createUser(t, tx, "Operador "+uuid.New().String()[:8])
 
-		if rec := callCancel(tx, estorno.IssuanceID, actor.ID, `{"cancellation_only":true}`); rec.Code != http.StatusOK {
+		if rec := callCancel(tx, estorno.IssuanceID, actor.ID, `{"cancellation_only":true,"refunded_points":1000}`); rec.Code != http.StatusOK {
 			t.Fatalf("cancel status: got %d (body: %s)", rec.Code, rec.Body.String())
 		}
 
@@ -63,7 +63,7 @@ func TestUncancelIssuance_RemovesThePaidOutsideLine(t *testing.T) {
 		estorno := seedClientSale(t, tx, client.ID, 10000, base.Add(48*time.Hour))
 		actor := createUser(t, tx, "Operador "+uuid.New().String()[:8])
 
-		if rec := callCancel(tx, estorno.IssuanceID, actor.ID, `{"cancellation_only":true}`); rec.Code != http.StatusOK {
+		if rec := callCancel(tx, estorno.IssuanceID, actor.ID, `{"cancellation_only":true,"refunded_points":1000}`); rec.Code != http.StatusOK {
 			t.Fatalf("cancel status: got %d (body: %s)", rec.Code, rec.Body.String())
 		}
 		if rec := callUncancel(tx, estorno.IssuanceID, actor.ID); rec.Code != http.StatusOK {
@@ -80,7 +80,7 @@ func TestUncancelIssuance_RemovesThePaidOutsideLine(t *testing.T) {
 			t.Errorf("after revert, credit: got %d, want 0", got)
 		}
 
-		if rec := callCancel(tx, estorno.IssuanceID, actor.ID, `{"cancellation_only":true}`); rec.Code != http.StatusOK {
+		if rec := callCancel(tx, estorno.IssuanceID, actor.ID, `{"cancellation_only":true,"refunded_points":1000}`); rec.Code != http.StatusOK {
 			t.Fatalf("second cancel status: got %d (body: %s)", rec.Code, rec.Body.String())
 		}
 		if got := paidOutsideLines(t, tx, estorno.ID); got != 1 {
